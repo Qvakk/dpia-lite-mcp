@@ -16,16 +16,10 @@ keywords = ["mcp", "gdpr", "dpia", "privacy", "compliance", "datatilsynet"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
 ]
-
-[project.urls]
-Homepage = "https://github.com/Qvakk/dpia-lite-mcp"
-Repository = "https://github.com/Qvakk/dpia-lite-mcp"
-Issues = "https://github.com/Qvakk/dpia-lite-mcp/issues"
 
 dependencies = [
     "mcp>=1.23.0",
@@ -36,6 +30,11 @@ dependencies = [
     "uvicorn>=0.34.0",
     "sse-starlette>=2.2.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Qvakk/dpia-lite-mcp"
+Repository = "https://github.com/Qvakk/dpia-lite-mcp"
+Issues = "https://github.com/Qvakk/dpia-lite-mcp/issues"
 
 [project.optional-dependencies]
 dev = [
