@@ -172,14 +172,12 @@ def assess_multiple_risks(
     if assessments:
         total_score = sum(a.adjusted_score for a in assessments)
         max_score = max(a.adjusted_score for a in assessments)
-        avg_score = total_score / len(assessments)
     else:
         total_score = 0
         max_score = 0
-        avg_score = 0
     
     overall_level = _get_risk_level(max_score)
-    dpia_required = max_score >= 26 or data_sensitivity == "special_categories"
+    dpia_required = _requires_dpia(max_score, risks, data_sensitivity)
     
     summary = _generate_summary(
         assessments, overall_level, dpia_required, language
@@ -204,6 +202,27 @@ def _get_risk_level(score: float) -> str:
         return "high"
     else:
         return "very_high"
+
+
+def _requires_dpia(max_score: float, risks: list[str], data_sensitivity: str) -> bool:
+    """Determine if a DPIA is required based on risk and processing characteristics."""
+    if max_score >= 26:
+        return True
+    if data_sensitivity == "special_categories":
+        return True
+
+    combined_text = " ".join(risks).lower()
+    dpi_triggers = [
+        "profil",
+        "automated",
+        "automatis",
+        "systematic",
+        "large-scale",
+        "large scale",
+        "high risk",
+    ]
+
+    return any(trigger in combined_text for trigger in dpi_triggers)
 
 
 def _estimate_risk_factors(risk_description: str) -> tuple[int, int]:

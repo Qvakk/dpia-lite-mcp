@@ -3,535 +3,571 @@ DPIA MCP Lite Server - Lightweight DPIA Code Assessment.
 
 A Model Context Protocol server for Data Protection Impact Assessment
 without ML dependencies. Uses pattern matching and static knowledge.
+
+Built with MCP SDK 2.0+ (MCPServer with @mcp.tool() decorators).
 """
 
-import asyncio
 import logging
 import os
-from datetime import datetime
 from typing import Any
 
-from mcp.server import Server
-from mcp.server.stdio import stdio_server
-from mcp.types import (
-    Resource,
-    Tool,
-    TextContent,
-    Prompt,
-    PromptArgument,
-    GetPromptResult,
-    PromptMessage,
-)
-from pydantic import AnyUrl
+from mcp.server import MCPServer
 
 from .code_analyzer import analyze_codebase, format_analysis_report
-from .knowledge_base import search_knowledge_base, get_all_guidance
+from .knowledge_base import search_knowledge_base
 from .risk_calculator import assess_multiple_risks, format_risk_report
-from .templates import generate_dpia_template, generate_compliance_checklist
+from .templates import generate_compliance_checklist
+from .templates import generate_dpia_template as _generate_dpia_template
 
-# Configure logging
+# Configure logging (writes to stderr, safe for stdio transport)
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger("dpia-mcp-lite")
 
+# The server generates analysis results on demand and does not persist source code
+# or analysis artifacts to disk.
+# Initialize MCPServer
+mcp = MCPServer("dpia-mcp-lite")
 
-class DPIAServer:
-    """Lightweight DPIA MCP Server."""
-    
-    def __init__(self) -> None:
-        """Initialize the DPIA server."""
-        self.server = Server("dpia-mcp-lite")
-        self._setup_handlers()
-        logger.info("DPIA MCP Lite server initialized")
-    
-    def _setup_handlers(self) -> None:
-        """Set up MCP protocol handlers."""
-        
-        @self.server.list_tools()
-        async def list_tools() -> list[Tool]:
-            """List available DPIA tools."""
-            return [
-                Tool(
-                    name="analyze_codebase_for_dpia",
-                    description=(
-                        "Analyze a codebase to identify personal data handling, "
-                        "data processing activities, and privacy risks. Scans for "
-                        "data collection points, storage mechanisms, third-party "
-                        "integrations, encryption, access controls, and GDPR "
-                        "compliance patterns."
-                    ),
-                    inputSchema={
-                        "type": "object",
-                        "properties": {
-                            "codebase_path": {
-                                "type": "string",
-                                "description": "Absolute path to the codebase root directory",
-                            },
-                            "focus_areas": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "Areas to focus on: direct_identifier, indirect_identifier, special_category, tracking, financial",
-                            },
-                            "scan_depth": {
-                                "type": "string",
-                                "enum": ["quick", "standard", "deep"],
-                                "default": "standard",
-                                "description": "Analysis depth",
-                            },
-                            "language": {
-                                "type": "string",
-                                "enum": ["no", "en"],
-                                "default": "en",
-                                "description": "Output language",
-                            },
-                        },
-                        "required": ["codebase_path"],
-                    },
-                ),
-                Tool(
-                    name="assess_processing_risk",
-                    description=(
-                        "Calculate Norwegian DPIA risk matrix using likelihood x "
-                        "impact x data sensitivity formula. Returns risk scores "
-                        "and recommendations following Datatilsynet methodology."
-                    ),
-                    inputSchema={
-                        "type": "object",
-                        "properties": {
-                            "identified_risks": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "List of identified risks to assess",
-                            },
-                            "data_sensitivity": {
-                                "type": "string",
-                                "enum": ["regular", "sensitive", "special_categories"],
-                                "default": "regular",
-                                "description": "Level of data sensitivity (Art. 9)",
-                            },
-                            "processing_scale": {
-                                "type": "string",
-                                "enum": ["small", "medium", "large"],
-                                "default": "medium",
-                                "description": "Scale of processing",
-                            },
-                            "language": {
-                                "type": "string",
-                                "enum": ["no", "en"],
-                                "default": "en",
-                                "description": "Output language",
-                            },
-                        },
-                        "required": ["identified_risks"],
-                    },
-                ),
-                Tool(
-                    name="check_gdpr_compliance",
-                    description=(
-                        "Check technical implementations against GDPR Article 35 "
-                        "requirements and generate a compliance checklist based "
-                        "on Datatilsynet guidelines."
-                    ),
-                    inputSchema={
-                        "type": "object",
-                        "properties": {
-                            "language": {
-                                "type": "string",
-                                "enum": ["no", "en"],
-                                "default": "en",
-                                "description": "Output language",
-                            },
-                        },
-                        "required": [],
-                    },
-                ),
-                Tool(
-                    name="generate_dpia_template",
-                    description=(
-                        "Generate a DPIA template document following GDPR Article 35 "
-                        "and Datatilsynet guidelines. Includes all required sections "
-                        "for a compliant impact assessment."
-                    ),
-                    inputSchema={
-                        "type": "object",
-                        "properties": {
-                            "project_name": {
-                                "type": "string",
-                                "description": "Name of the project being assessed",
-                            },
-                            "language": {
-                                "type": "string",
-                                "enum": ["no", "en"],
-                                "default": "en",
-                                "description": "Template language",
-                            },
-                        },
-                        "required": [],
-                    },
-                ),
-                Tool(
-                    name="recommend_safeguards",
-                    description=(
-                        "Get recommendations for technical and organisational "
-                        "safeguards to mitigate privacy risks. Based on GDPR "
-                        "Article 25 (Data Protection by Design) and Article 32 "
-                        "(Security of Processing)."
-                    ),
-                    inputSchema={
-                        "type": "object",
-                        "properties": {
-                            "risk_areas": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "Areas needing safeguards: encryption, access_control, logging, consent, data_minimisation",
-                            },
-                            "data_types": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "Types of personal data being processed",
-                            },
-                            "language": {
-                                "type": "string",
-                                "enum": ["no", "en"],
-                                "default": "en",
-                                "description": "Output language",
-                            },
-                        },
-                        "required": [],
-                    },
-                ),
-                Tool(
-                    name="search_documentation",
-                    description=(
-                        "Search GDPR and Datatilsynet guidance documentation. "
-                        "Returns relevant articles, guidelines, and best practices "
-                        "for privacy compliance."
-                    ),
-                    inputSchema={
-                        "type": "object",
-                        "properties": {
-                            "query": {
-                                "type": "string",
-                                "description": "Search query (keywords or natural language)",
-                            },
-                            "language": {
-                                "type": "string",
-                                "enum": ["no", "en"],
-                                "default": "en",
-                                "description": "Output language",
-                            },
-                            "limit": {
-                                "type": "integer",
-                                "default": 5,
-                                "description": "Maximum results to return",
-                            },
-                        },
-                        "required": ["query"],
-                    },
-                ),
-            ]
-        
-        @self.server.call_tool()
-        async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
-            """Handle tool calls."""
-            logger.info(f"Tool called: {name}")
-            
-            match name:
-                case "analyze_codebase_for_dpia":
-                    return await self._analyze_codebase(arguments)
-                case "assess_processing_risk":
-                    return await self._assess_risk(arguments)
-                case "check_gdpr_compliance":
-                    return await self._check_compliance(arguments)
-                case "generate_dpia_template":
-                    return await self._generate_template(arguments)
-                case "recommend_safeguards":
-                    return await self._recommend_safeguards(arguments)
-                case "search_documentation":
-                    return await self._search_documentation(arguments)
-                case _:
-                    return [TextContent(type="text", text=f"Unknown tool: {name}")]
-        
-        @self.server.list_prompts()
-        async def list_prompts() -> list[Prompt]:
-            """List available prompts."""
-            return [
-                Prompt(
-                    name="dpia-assessment",
-                    description="Guide through a complete DPIA assessment",
-                    arguments=[
-                        PromptArgument(name="project_name", description="Project to assess", required=True),
-                        PromptArgument(name="language", description="no or en", required=False),
-                    ],
-                ),
-            ]
-        
-        @self.server.get_prompt()
-        async def get_prompt(name: str, arguments: dict[str, str] | None) -> GetPromptResult:
-            """Get a prompt."""
-            if name == "dpia-assessment":
-                project = arguments.get("project_name", "the project") if arguments else "the project"
-                lang = arguments.get("language", "en") if arguments else "en"
-                
-                return GetPromptResult(
-                    description="DPIA Assessment Guide",
-                    messages=[
-                        PromptMessage(
-                            role="user",
-                            content=TextContent(
-                                type="text",
-                                text=f"""I need to conduct a Data Protection Impact Assessment (DPIA) for {project}.
 
-Please help me by:
-1. First, analyze the codebase for personal data handling
-2. Identify and assess privacy risks
-3. Check GDPR compliance
-4. Generate a DPIA template
-5. Recommend appropriate safeguards
+# ── Tools ────────────────────────────────────────────────────────────────
 
-Use {'Norwegian' if lang == 'no' else 'English'} for all outputs."""
-                            ),
-                        ),
-                    ],
-                )
-            
-            raise ValueError(f"Unknown prompt: {name}")
-        
-        @self.server.list_resources()
-        async def list_resources() -> list[Resource]:
-            """List available resources."""
-            return [
-                Resource(
-                    uri=AnyUrl("gdpr://guidance/all"),
-                    name="Complete GDPR Guidance",
-                    description="All GDPR articles and Datatilsynet guidance",
-                    mimeType="text/markdown",
-                ),
-            ]
-    
-    async def _analyze_codebase(self, arguments: dict[str, Any]) -> list[TextContent]:
-        """Analyze codebase for DPIA."""
-        try:
-            path = arguments.get("codebase_path", ".")
-            focus = arguments.get("focus_areas")
-            depth = arguments.get("scan_depth", "standard")
-            lang = arguments.get("language", "en")
-            
-            result = analyze_codebase(path, focus, depth, lang)
-            report = format_analysis_report(result, lang)
-            
-            return [TextContent(type="text", text=report)]
-            
-        except Exception as e:
-            logger.error(f"Error analyzing codebase: {e}")
-            return [TextContent(type="text", text=f"Error: {e!s}")]
-    
-    async def _assess_risk(self, arguments: dict[str, Any]) -> list[TextContent]:
-        """Assess processing risks."""
-        try:
-            risks = arguments.get("identified_risks", [])
-            sensitivity = arguments.get("data_sensitivity", "regular")
-            scale = arguments.get("processing_scale", "medium")
-            lang = arguments.get("language", "en")
-            
-            report = assess_multiple_risks(risks, sensitivity, scale, lang)
-            formatted = format_risk_report(report, lang)
-            
-            return [TextContent(type="text", text=formatted)]
-            
-        except Exception as e:
-            logger.error(f"Error assessing risk: {e}")
-            return [TextContent(type="text", text=f"Error: {e!s}")]
-    
-    async def _check_compliance(self, arguments: dict[str, Any]) -> list[TextContent]:
-        """Generate compliance checklist."""
-        try:
-            lang = arguments.get("language", "en")
-            checklist = generate_compliance_checklist(lang)
-            
-            return [TextContent(type="text", text=checklist)]
-            
-        except Exception as e:
-            logger.error(f"Error generating checklist: {e}")
-            return [TextContent(type="text", text=f"Error: {e!s}")]
-    
-    async def _generate_template(self, arguments: dict[str, Any]) -> list[TextContent]:
-        """Generate DPIA template."""
-        try:
-            project = arguments.get("project_name", "[Project Name]")
-            lang = arguments.get("language", "en")
-            
-            template = generate_dpia_template(project, lang)
-            
-            return [TextContent(type="text", text=template)]
-            
-        except Exception as e:
-            logger.error(f"Error generating template: {e}")
-            return [TextContent(type="text", text=f"Error: {e!s}")]
-    
-    async def _recommend_safeguards(self, arguments: dict[str, Any]) -> list[TextContent]:
-        """Recommend safeguards."""
-        try:
-            risk_areas = arguments.get("risk_areas", [])
-            data_types = arguments.get("data_types", [])
-            lang = arguments.get("language", "en")
-            
-            # Search for relevant guidance
-            results = []
-            
-            # Always include general safeguards
-            results.extend(search_knowledge_base("safeguards technical measures", lang, 3))
-            
-            # Add specific guidance based on risk areas
-            for area in risk_areas:
-                results.extend(search_knowledge_base(area, lang, 2))
-            
-            # Add guidance for specific data types
-            for dtype in data_types:
-                if any(kw in dtype.lower() for kw in ["health", "biometric", "genetic", "religion", "political"]):
-                    results.extend(search_knowledge_base("special category", lang, 2))
-                    break
-            
-            # Format output
-            is_no = lang == "no"
-            title = "# Anbefalte sikkerhetstiltak" if is_no else "# Recommended Safeguards"
-            
-            sections = [title, ""]
-            seen_ids = set()
-            
-            for r in results:
-                if r["id"] not in seen_ids:
-                    seen_ids.add(r["id"])
-                    sections.append(f"## {r['title']}")
-                    sections.append("")
-                    sections.append(r["content"])
-                    sections.append("")
-                    sections.append(f"*{r['references']}*")
-                    sections.append("")
-            
-            return [TextContent(type="text", text="\n".join(sections))]
-            
-        except Exception as e:
-            logger.error(f"Error recommending safeguards: {e}")
-            return [TextContent(type="text", text=f"Error: {e!s}")]
-    
-    async def _search_documentation(self, arguments: dict[str, Any]) -> list[TextContent]:
-        """Search GDPR documentation."""
-        try:
-            query = arguments.get("query", "")
-            lang = arguments.get("language", "en")
-            limit = arguments.get("limit", 5)
-            
-            results = search_knowledge_base(query, lang, limit)
-            
-            if not results:
-                msg = "Ingen resultater funnet." if lang == "no" else "No results found."
-                return [TextContent(type="text", text=msg)]
-            
-            is_no = lang == "no"
-            title = f"# Søkeresultater for: {query}" if is_no else f"# Search Results for: {query}"
-            
-            sections = [title, ""]
-            
-            for r in results:
+
+@mcp.tool()
+async def analyze_codebase_for_dpia(
+    codebase_path: str,
+    focus_areas: list[str] | None = None,
+    scan_depth: str = "standard",
+    language: str = "en",
+) -> str:
+    """Analyze a codebase to identify personal data handling, data processing
+    activities, and privacy risks. Scans for data collection points, storage
+    mechanisms, third-party integrations (including AI/LLM services),
+    encryption, access controls, and GDPR compliance patterns.
+
+    Args:
+        codebase_path: Absolute path to the codebase root directory.
+        focus_areas: Optional list of areas to focus on. Valid values:
+            direct_identifier, indirect_identifier, special_category,
+            tracking, financial, ai_data.
+        scan_depth: Analysis depth - 'quick' (shallow), 'standard' (default),
+            or 'deep' (thorough).
+        language: Output language - 'no' for Norwegian, 'en' for English.
+    """
+    logger.info(
+        "analyze_codebase_for_dpia called path=%s focus_areas=%s scan_depth=%s language=%s",
+        codebase_path,
+        focus_areas,
+        scan_depth,
+        language,
+    )
+    try:
+        result = analyze_codebase(codebase_path, focus_areas, scan_depth, language)
+        return format_analysis_report(result, language)
+    except Exception as e:
+        logger.error("Error analyzing codebase: %s", e)
+        return f"Error: {e!s}"
+
+
+@mcp.tool()
+async def assess_processing_risk(
+    identified_risks: list[str],
+    data_sensitivity: str = "regular",
+    processing_scale: str = "medium",
+    language: str = "en",
+) -> str:
+    """Calculate Norwegian DPIA risk matrix using likelihood x impact x data
+    sensitivity formula. Returns risk scores and recommendations following
+    Datatilsynet methodology.
+
+    Args:
+        identified_risks: List of risk descriptions to assess.
+        data_sensitivity: Level of data sensitivity - 'regular', 'sensitive',
+            or 'special_categories' (GDPR Art. 9).
+        processing_scale: Scale of processing - 'small', 'medium', or 'large'.
+        language: Output language - 'no' for Norwegian, 'en' for English.
+    """
+    logger.info(
+        "assess_processing_risk called risks=%s data_sensitivity=%s processing_scale=%s language=%s",
+        identified_risks,
+        data_sensitivity,
+        processing_scale,
+        language,
+    )
+    try:
+        report = assess_multiple_risks(
+            identified_risks, data_sensitivity, processing_scale, language
+        )
+        return format_risk_report(report, language)
+    except Exception as e:
+        logger.error("Error assessing risk: %s", e)
+        return f"Error: {e!s}"
+
+
+@mcp.tool()
+async def check_gdpr_compliance(language: str = "en") -> str:
+    """Check technical implementations against GDPR Article 35 requirements
+    and generate a compliance checklist based on Datatilsynet guidelines.
+    Includes Norwegian legal context and AI/ML-specific requirements.
+
+    Args:
+        language: Output language - 'no' for Norwegian, 'en' for English.
+    """
+    logger.info("check_gdpr_compliance called language=%s", language)
+    try:
+        return generate_compliance_checklist(language)
+    except Exception as e:
+        logger.error("Error generating checklist: %s", e)
+        return f"Error: {e!s}"
+
+
+@mcp.tool()
+async def generate_dpia_template(
+    project_name: str = "[Project Name]",
+    language: str = "en",
+) -> str:
+    """Generate a DPIA template document following GDPR Article 35 and
+    Datatilsynet guidelines. Includes all required sections for a compliant
+    impact assessment, plus Norwegian legal context and AI/ML sections.
+
+    Args:
+        project_name: Name of the project or system being assessed.
+        language: Template language - 'no' for Norwegian, 'en' for English.
+    """
+    logger.info(
+        "generate_dpia_template called project_name=%s language=%s",
+        project_name,
+        language,
+    )
+    try:
+        return _generate_dpia_template(project_name, language)
+    except Exception as e:
+        logger.error("Error generating template: %s", e)
+        return f"Error: {e!s}"
+
+
+@mcp.tool()
+async def recommend_safeguards(
+    risk_areas: list[str] | None = None,
+    data_types: list[str] | None = None,
+    language: str = "en",
+) -> str:
+    """Get recommendations for technical and organisational safeguards to
+    mitigate privacy risks. Based on GDPR Article 25 (Data Protection by
+    Design) and Article 32 (Security of Processing).
+
+    Args:
+        risk_areas: Areas needing safeguards, e.g. encryption, access_control,
+            logging, consent, data_minimisation.
+        data_types: Types of personal data being processed (helps tailor
+            recommendations for special categories).
+        language: Output language - 'no' for Norwegian, 'en' for English.
+    """
+    logger.info(
+        "recommend_safeguards called risk_areas=%s data_types=%s language=%s",
+        risk_areas,
+        data_types,
+        language,
+    )
+    try:
+        areas = risk_areas or []
+        types = data_types or []
+
+        results: list[dict[str, Any]] = []
+        results.extend(search_knowledge_base("safeguards technical measures", language, 3))
+
+        for area in areas:
+            results.extend(search_knowledge_base(area, language, 2))
+
+        for dtype in types:
+            if any(kw in dtype.lower() for kw in ["health", "biometric", "genetic", "religion", "political"]):
+                results.extend(search_knowledge_base("special category", language, 2))
+                break
+
+        is_no = language == "no"
+        title = "# Anbefalte sikkerhetstiltak" if is_no else "# Recommended Safeguards"
+
+        sections = [title, ""]
+        seen_ids: set[str] = set()
+
+        for r in results:
+            if r["id"] not in seen_ids:
+                seen_ids.add(r["id"])
                 sections.append(f"## {r['title']}")
-                sections.append(f"*{'Kategori' if is_no else 'Category'}: {r['category']} | {'Relevans' if is_no else 'Relevance'}: {r['relevance_score']}*")
                 sections.append("")
                 sections.append(r["content"])
                 sections.append("")
-                sections.append(f"**{'Referanser' if is_no else 'References'}:** {r['references']}")
+                sections.append(f"*{r['references']}*")
                 sections.append("")
-                sections.append("---")
-                sections.append("")
-            
-            return [TextContent(type="text", text="\n".join(sections))]
-            
-        except Exception as e:
-            logger.error(f"Error searching documentation: {e}")
-            return [TextContent(type="text", text=f"Error: {e!s}")]
-    
-    async def run_stdio(self) -> None:
-        """Run the server using stdio transport."""
-        logger.info("Starting DPIA MCP Lite server (stdio)")
-        
-        async with stdio_server() as (read_stream, write_stream):
-            await self.server.run(
-                read_stream,
-                write_stream,
-                self.server.create_initialization_options(),
-            )
+
+        return "\n".join(sections)
+    except Exception as e:
+        logger.error("Error recommending safeguards: %s", e)
+        return f"Error: {e!s}"
 
 
-async def run_http_server(server_instance: DPIAServer) -> None:
-    """Run the server in HTTP mode using Streamable HTTP transport."""
-    import uuid
-    import uvicorn
-    from starlette.applications import Starlette
-    from starlette.routing import Route, Mount
-    from starlette.responses import JSONResponse
-    from starlette.middleware.cors import CORSMiddleware
-    from mcp.server.streamable_http import StreamableHTTPServerTransport
-    
-    port = int(os.getenv("HTTP_PORT", "3000"))
-    
-    # Generate a unique session ID
-    session_id = str(uuid.uuid4())
-    
-    # Create the Streamable HTTP transport with session ID
-    transport = StreamableHTTPServerTransport(
-        mcp_session_id=session_id,
-        is_json_response_enabled=False,
+@mcp.tool()
+async def search_documentation(
+    query: str,
+    language: str = "en",
+    limit: int = 5,
+) -> str:
+    """Search GDPR articles, Datatilsynet guidance, and Norwegian legal
+    sources (personopplysningsloven, AI Act, e-handelsloven, sikkerhetsloven).
+    Returns relevant articles, guidelines, and best practices for privacy
+    compliance with Lovdata links.
+
+    Args:
+        query: Search query - keywords or natural language, e.g.
+            'personopplysningsloven', 'AI Act high-risk', 'DPIA requirements'.
+        language: Output language - 'no' for Norwegian, 'en' for English.
+        limit: Maximum number of results to return (default 5).
+    """
+    logger.info(
+        "search_documentation called query=%s language=%s limit=%s",
+        query,
+        language,
+        limit,
     )
-    
-    async def health_check(request):
-        return JSONResponse({"status": "healthy", "service": "dpia-mcp-lite", "session_id": session_id})
-    
-    # Create Starlette app mounting the transport's handle_request as the ASGI handler
-    app = Starlette(
-        routes=[
-            Route("/health", health_check, methods=["GET"]),
-            Mount("/mcp", app=transport.handle_request),
-        ],
-    )
-    
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    
-    logger.info(f"Starting DPIA MCP Lite HTTP server on port {port} with session {session_id}")
-    
-    async def run_server():
-        """Run the MCP server with the transport."""
-        async with transport.connect() as (read_stream, write_stream):
-            await server_instance.server.run(
-                read_stream,
-                write_stream,
-                server_instance.server.create_initialization_options(),
+    try:
+        results = search_knowledge_base(query, language, limit)
+
+        if not results:
+            return "Ingen resultater funnet." if language == "no" else "No results found."
+
+        is_no = language == "no"
+        title = f"# {'Søkeresultater for' if is_no else 'Search Results for'}: {query}"
+
+        sections = [title, ""]
+
+        for r in results:
+            sections.append(f"## {r['title']}")
+            sections.append(
+                f"*{'Kategori' if is_no else 'Category'}: {r['category']} | "
+                f"{'Relevans' if is_no else 'Relevance'}: {r['relevance_score']}*"
             )
-    
-    # Start both the HTTP server and the MCP server
-    async with asyncio.TaskGroup() as tg:
-        tg.create_task(run_server())
-        
-        config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info")
-        uvi_server = uvicorn.Server(config)
-        tg.create_task(uvi_server.serve())
+            sections.append("")
+            sections.append(r["content"])
+            sections.append("")
+            sections.append(f"**{'Referanser' if is_no else 'References'}:** {r['references']}")
+            sections.append("")
+            sections.append("---")
+            sections.append("")
+
+        return "\n".join(sections)
+    except Exception as e:
+        logger.error("Error searching documentation: %s", e)
+        return f"Error: {e!s}"
+
+
+@mcp.tool()
+async def lookup_norwegian_law(
+    law: str,
+    provision: str = "",
+    language: str = "en",
+) -> str:
+    """Look up specific Norwegian legal provisions relevant to privacy, data
+    protection, and AI compliance. Returns the full text of the provision
+    with a direct link to Lovdata or Nkom. Use this to get exact legal text
+    for compliance assessments. The AI can open the returned URLs in a browser.
+
+    Args:
+        law: Which law to look up. One of:
+            'personopplysningsloven' - Norwegian Personal Data Act
+            'gdpr' - GDPR as incorporated in Norwegian law
+            'ai-act' - EU AI Act with Norwegian implementation guidance
+            'e-handelsloven' - Norwegian E-Commerce Act
+            'sikkerhetsloven' - Norwegian National Security Act
+        provision: Specific provision, e.g. '§ 2', 'Art. 5', 'Art. 22',
+            'Art. 35', 'Kapittel 3'. Leave empty for full law overview.
+        language: Output language - 'no' for Norwegian, 'en' for English.
+    """
+    logger.info(
+        "lookup_norwegian_law called law=%s provision=%s language=%s",
+        law,
+        provision,
+        language,
+    )
+    try:
+        is_no = language == "no"
+
+        law_map: dict[str, dict[str, str]] = {
+            "personopplysningsloven": {
+                "kb_id": "personopplysningsloven",
+                "lovdata_url": "https://lovdata.no/dokument/NL/lov/2018-06-15-38",
+                "short_url": "https://lovdata.no/lov/2018-06-15-38",
+                "title_no": "Lov om behandling av personopplysninger (personopplysningsloven)",
+                "title_en": "Norwegian Personal Data Act (personopplysningsloven)",
+            },
+            "gdpr": {
+                "kb_id": "art-35",
+                "lovdata_url": "https://lovdata.no/dokument/NL/lov/2018-06-15-38/KAPITTEL_gdpr",
+                "short_url": "https://lovdata.no/lov/2018-06-15-38",
+                "title_no": "Personvernforordningen (GDPR)",
+                "title_en": "General Data Protection Regulation (GDPR)",
+            },
+            "ai-act": {
+                "kb_id": "ai-act-norway",
+                "lovdata_url": "https://nkom.no/ki/regulering/generell-informasjon",
+                "short_url": "https://nkom.no/ki/regulering/generell-informasjon",
+                "title_no": "EU AI Act / KI-forordningen",
+                "title_en": "EU AI Act / AI Regulation",
+            },
+            "e-handelsloven": {
+                "kb_id": "e-handelsloven",
+                "lovdata_url": "https://lovdata.no/dokument/NL/lov/2022-06-17-83",
+                "short_url": "https://lovdata.no/lov/2022-06-17-83",
+                "title_no": "Lov om elektronisk handel (e-handelsloven)",
+                "title_en": "Norwegian E-Commerce Act (e-handelsloven)",
+            },
+            "sikkerhetsloven": {
+                "kb_id": "sikkerhetsloven",
+                "lovdata_url": "https://lovdata.no/dokument/NL/lov/2018-06-01-4",
+                "short_url": "https://lovdata.no/lov/2018-06-01-4",
+                "title_no": "Lov om nasjonal sikkerhet (sikkerhetsloven)",
+                "title_en": "Norwegian National Security Act (sikkerhetsloven)",
+            },
+        }
+
+        info = law_map.get(law)
+        if not info:
+            return f"Unknown law: {law}. Valid options: {', '.join(law_map)}"
+
+        results = search_knowledge_base(info["kb_id"], language, 1)
+        if not results:
+            return "Ingen resultater funnet." if is_no else "No results found."
+
+        entry = results[0]
+        title = info["title_no"] if is_no else info["title_en"]
+
+        sections = [f"# {title}", ""]
+        sections.append(f"**Lovdata:** {info['lovdata_url']}")
+        sections.append(f"**{'Kort-URL' if is_no else 'Short URL'}:** {info['short_url']}")
+        sections.append("")
+
+        if provision:
+            provision_clean = provision.strip().lower()
+            sections.append(f"## {'Oppslag' if is_no else 'Lookup'}: {provision}")
+            sections.append("")
+
+            if law == "personopplysningsloven":
+                sections.extend(_get_personopplysningsloven_links(provision_clean, is_no))
+            elif law == "gdpr":
+                sections.extend(_get_gdpr_article_links(provision_clean, is_no))
+
+            sections.append("")
+
+        sections.append(entry["content"])
+        sections.append("")
+        sections.append(f"**{'Referanser' if is_no else 'References'}:** {entry['references']}")
+
+        return "\n".join(sections)
+    except Exception as e:
+        logger.error("Error looking up Norwegian law: %s", e)
+        return f"Error: {e!s}"
+
+
+# ── Resources ─────────────────────────────────────────────────────────────
+
+
+@mcp.resource("legal://norway/overview")
+def norwegian_legal_overview() -> str:
+    """Overview of Norwegian legal sources relevant to privacy and AI compliance."""
+    return """# Norwegian Legal Sources for Privacy & AI Compliance
+
+## Primary Legislation (Lovdata)
+
+| Law | Lovdata URL |
+|-----|-------------|
+| Personopplysningsloven | https://lovdata.no/dokument/NL/lov/2018-06-15-38 |
+| E-handelsloven | https://lovdata.no/dokument/NL/lov/2022-06-17-83 |
+| Sikkerhetsloven | https://lovdata.no/dokument/NL/lov/2018-06-01-4 |
+
+## EU Regulations
+
+| Regulation | Guidance |
+|------------|----------|
+| GDPR (EU) 2016/679 | https://lovdata.no/dokument/NL/lov/2018-06-15-38/KAPITTEL_gdpr |
+| AI Act (EU) 2024/1689 | https://nkom.no/ki/regulering/generell-informasjon |
+
+## Regulatory Authorities
+
+| Authority | Website |
+|-----------|---------|
+| Datatilsynet | https://datatilsynet.no |
+| Nkom (AI regulation) | https://nkom.no/ki/regulering |
+"""
+
+
+@mcp.resource("legal://norway/personopplysningsloven")
+def personopplysningsloven_resource() -> str:
+    """Direct link to the full text of personopplysningsloven on Lovdata."""
+    return "https://lovdata.no/dokument/NL/lov/2018-06-15-38"
+
+
+@mcp.resource("legal://norway/gdpr")
+def gdpr_resource() -> str:
+    """Direct link to GDPR as incorporated in Norwegian law on Lovdata."""
+    return "https://lovdata.no/dokument/NL/lov/2018-06-15-38/KAPITTEL_gdpr"
+
+
+@mcp.resource("legal://eu/ai-act")
+def ai_act_resource() -> str:
+    """Nkom guidance page for the EU AI Act in Norway."""
+    return "https://nkom.no/ki/regulering/generell-informasjon"
+
+
+# ── Prompts ───────────────────────────────────────────────────────────────
+
+
+@mcp.prompt()
+def dpia_assessment(project_name: str, language: str = "en") -> str:
+    """Guide through a complete DPIA assessment for a project.
+
+    Args:
+        project_name: Name of the project to assess.
+        language: 'no' for Norwegian, 'en' for English.
+    """
+    lang_name = "Norwegian" if language == "no" else "English"
+    return f"""I need to conduct a Data Protection Impact Assessment (DPIA) for {project_name}.
+
+Please help me by:
+1. First, analyze the codebase for personal data handling using analyze_codebase_for_dpia
+2. Identify and assess privacy risks using assess_processing_risk
+3. Check GDPR compliance using check_gdpr_compliance
+4. Generate a DPIA template using generate_dpia_template
+5. Recommend appropriate safeguards using recommend_safeguards
+6. Look up relevant Norwegian law using lookup_norwegian_law
+
+Use {lang_name} for all outputs. Include Lovdata links where applicable."""
+
+
+# ── Helper functions for Lovdata link generation ──────────────────────────
+
+
+def _get_personopplysningsloven_links(provision: str, is_no: bool) -> list[str]:
+    """Generate specific Lovdata links for personopplysningsloven provisions."""
+    base = "https://lovdata.no/dokument/NL/lov/2018-06-15-38"
+    links: list[str] = []
+
+    chapter_map: dict[str, str] = {
+        "kapittel 1": f"{base}/KAPITTEL_1",
+        "kapittel 2": f"{base}/KAPITTEL_2",
+        "kapittel 3": f"{base}/KAPITTEL_3",
+        "kapittel 4": f"{base}/KAPITTEL_4",
+        "kapittel 5": f"{base}/KAPITTEL_5",
+        "kapittel 6": f"{base}/KAPITTEL_6",
+        "kapittel 7": f"{base}/KAPITTEL_7",
+        "kapittel 8": f"{base}/KAPITTEL_8",
+        "kapittel 9": f"{base}/KAPITTEL_9",
+    }
+
+    section_map: dict[str, str] = {
+        "§ 1": f"{base}/KAPITTEL_1",
+        "§ 2": f"{base}/KAPITTEL_2",
+        "§ 3": f"{base}/KAPITTEL_2",
+        "§ 4": f"{base}/KAPITTEL_2",
+        "§ 5": f"{base}/KAPITTEL_3",
+        "§ 6": f"{base}/KAPITTEL_3",
+        "§ 7": f"{base}/KAPITTEL_3",
+        "§ 8": f"{base}/KAPITTEL_3",
+        "§ 9": f"{base}/KAPITTEL_3",
+        "§ 10": f"{base}/KAPITTEL_3",
+        "§ 11": f"{base}/KAPITTEL_3",
+        "§ 12": f"{base}/KAPITTEL_3",
+        "§ 12 a": f"{base}/KAPITTEL_3",
+        "§ 13": f"{base}/KAPITTEL_3",
+        "§ 14": f"{base}/KAPITTEL_3",
+        "§ 15": f"{base}/KAPITTEL_3",
+    }
+
+    for key, url in chapter_map.items():
+        if key in provision:
+            label = f"Kapittel {key.split()[-1]}" if is_no else f"Chapter {key.split()[-1]}"
+            links.append(f"- {label}: {url}")
+
+    for key, url in section_map.items():
+        if key in provision:
+            links.append(f"- {key}: {url}")
+
+    if not links:
+        links.append(f"- {'Full lovtekst' if is_no else 'Full text'}: {base}")
+
+    return links
+
+
+def _get_gdpr_article_links(provision: str, is_no: bool) -> list[str]:
+    """Generate specific Lovdata links for GDPR articles."""
+    base = "https://lovdata.no/dokument/NL/lov/2018-06-15-38"
+    links: list[str] = []
+
+    gdpr_map: dict[str, str] = {
+        "art. 5": f"{base}/KAPITTEL_gdpr-2",
+        "art. 6": f"{base}/KAPITTEL_gdpr-2",
+        "art. 7": f"{base}/KAPITTEL_gdpr-2",
+        "art. 8": f"{base}/KAPITTEL_gdpr-2",
+        "art. 9": f"{base}/KAPITTEL_gdpr-2",
+        "art. 10": f"{base}/KAPITTEL_gdpr-2",
+        "art. 11": f"{base}/KAPITTEL_gdpr-2",
+        "art. 12": f"{base}/KAPITTEL_gdpr-3",
+        "art. 13": f"{base}/KAPITTEL_gdpr-3",
+        "art. 14": f"{base}/KAPITTEL_gdpr-3",
+        "art. 15": f"{base}/KAPITTEL_gdpr-3",
+        "art. 16": f"{base}/KAPITTEL_gdpr-3",
+        "art. 17": f"{base}/KAPITTEL_gdpr-3",
+        "art. 18": f"{base}/KAPITTEL_gdpr-3",
+        "art. 19": f"{base}/KAPITTEL_gdpr-3",
+        "art. 20": f"{base}/KAPITTEL_gdpr-3",
+        "art. 21": f"{base}/KAPITTEL_gdpr-3",
+        "art. 22": f"{base}/KAPITTEL_gdpr-3",
+        "art. 23": f"{base}/KAPITTEL_gdpr-3",
+        "art. 25": f"{base}/KAPITTEL_gdpr-4",
+        "art. 32": f"{base}/KAPITTEL_gdpr-4-2",
+        "art. 35": f"{base}/KAPITTEL_gdpr-4-3",
+        "art. 36": f"{base}/KAPITTEL_gdpr-4-3",
+        "kapittel ii": f"{base}/KAPITTEL_gdpr-2",
+        "kapittel iii": f"{base}/KAPITTEL_gdpr-3",
+        "kapittel iv": f"{base}/KAPITTEL_gdpr-4",
+        "chapter ii": f"{base}/KAPITTEL_gdpr-2",
+        "chapter iii": f"{base}/KAPITTEL_gdpr-3",
+        "chapter iv": f"{base}/KAPITTEL_gdpr-4",
+    }
+
+    for key, url in gdpr_map.items():
+        if key in provision:
+            links.append(f"- {key.upper()}: {url}")
+
+    if not links:
+        links.append(f"- {'Full GDPR-tekst' if is_no else 'Full GDPR text'}: {base}/KAPITTEL_gdpr")
+
+    return links
+
+
+# ── Entry point ───────────────────────────────────────────────────────────
 
 
 def main() -> None:
-    """Main entry point."""
-    transport = os.getenv("TRANSPORT", "http").lower()
-    server = DPIAServer()
-    
+    """Run the MCP server."""
+    transport = os.getenv("TRANSPORT", "stdio").lower()
+    port = int(os.getenv("HTTP_PORT", "3000"))
+    host = os.getenv("HTTP_HOST", "0.0.0.0")
+    public_url = os.getenv("PUBLIC_URL", "")
+
     if transport == "http":
-        asyncio.run(run_http_server(server))
+        logger.info("Starting DPIA MCP Lite server (HTTP) on %s:%d", host, port)
+        if public_url:
+            logger.info("Public URL: %s", public_url)
+        if host == "0.0.0.0":
+            logger.warning(
+                "HTTP transport is bound to 0.0.0.0. Ensure this server is protected "
+                "behind APIM, firewall, or private network." 
+            )
+        mcp.run(transport="streamable-http", host=host, port=port)
     else:
-        asyncio.run(server.run_stdio())
+        logger.info("Starting DPIA MCP Lite server (stdio)")
+        mcp.run(transport="stdio")
 
 
 if __name__ == "__main__":

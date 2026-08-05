@@ -110,6 +110,12 @@ GDPR artikkel 35 for å identifisere og minimere personvernrisiko knyttet til
 ### 3.3 Nødvendighet og forholdsmessighet
 [Begrunn hvorfor behandlingen er nødvendig og forholdsmessig for å oppnå formålet]
 
+### 3.4 Norsk rettslig kontekst
+- [ ] Personopplysningsloven (lov 15.06.2018 nr. 38) vurdert: https://lovdata.no/dokument/NL/lov/2018-06-15-38
+- [ ] EØS-relevante regler (f.eks. AI Act) vurdert
+- [ ] Datatilsynets veiledere og metodikk benyttet
+- [ ] Eventuell konsultasjon med Datatilsynet vurdert (§ 27)
+
 ---
 
 ## 4. RISIKOVURDERING
@@ -153,6 +159,14 @@ GDPR artikkel 35 for å identifisere og minimere personvernrisiko knyttet til
 
 ### 5.3 Restrisiko
 [Beskriv gjenværende risiko etter at tiltak er implementert]
+
+### 5.4 Særlige vurderinger for AI/ML (hvis relevant)
+- [ ] AI Act-risikoklasse vurdert (forbudt / høy / begrenset / minimal)
+- [ ] GDPR art. 22 (automatiserte individuelle beslutninger) vurdert
+- [ ] Profilering og mulig diskriminering vurdert
+- [ ] Treningsdata, prompt-logger og modellparametre vurdert som personopplysninger
+- [ ] Menneskelig tilsyn og ankeprosedyre etablert
+- [ ] Modellkort / teknisk dokumentasjon utarbeidet
 
 ---
 
@@ -282,6 +296,12 @@ GDPR Article 35 to identify and minimise privacy risks related to {project_name}
 ### 3.3 Necessity and Proportionality
 [Justify why processing is necessary and proportionate to achieve the purpose]
 
+### 3.4 Norwegian Legal Context
+- [ ] Norwegian Personal Data Act (Act of 15 June 2018 No. 38) considered: https://lovdata.no/dokument/NL/lov/2018-06-15-38
+- [ ] EEA-relevant rules (e.g. AI Act) considered
+- [ ] Datatilsynet guidance and methodology used
+- [ ] Prior consultation with Datatilsynet assessed (§ 27)
+
 ---
 
 ## 4. RISK ASSESSMENT
@@ -325,6 +345,14 @@ GDPR Article 35 to identify and minimise privacy risks related to {project_name}
 
 ### 5.3 Residual Risk
 [Describe remaining risk after measures are implemented]
+
+### 5.4 AI/ML Specific Considerations (if relevant)
+- [ ] AI Act risk class assessed (prohibited / high / limited / minimal)
+- [ ] GDPR Art. 22 (automated individual decision-making) considered
+- [ ] Profiling and potential discrimination assessed
+- [ ] Training data, prompt logs and model parameters assessed as personal data
+- [ ] Human oversight and appeal procedure established
+- [ ] Model card / technical documentation prepared
 
 ---
 
@@ -411,6 +439,18 @@ def _generate_norwegian_checklist() -> str:
 - [ ] Rutiner for avvikshandtering (Art. 33, 34)
 - [ ] Personvernombud konsultert (Art. 35.2)
 
+### Norsk rettslig kontekst
+- [ ] Personopplysningsloven (lov 15.06.2018 nr. 38) vurdert: https://lovdata.no/dokument/NL/lov/2018-06-15-38
+- [ ] Datatilsynet konsultert ved høy risiko (personopplysningsloven § 27)
+- [ ] EØS-relevante regler (AI Act) vurdert
+
+### AI/ML-spesifikke krav (hvis relevant)
+- [ ] AI Act-risikoklasse vurdert
+- [ ] GDPR art. 22 (automatiserte beslutninger) vurdert
+- [ ] Treningsdata og prompt-logger vurdert som personopplysninger
+- [ ] Menneskelig tilsyn etablert
+- [ ] Modellkort / teknisk dokumentasjon utarbeidet
+
 ### De registrertes rettigheter
 - [ ] Informasjonsplikt oppfylt (Art. 13, 14)
 - [ ] Innsynsrett sikret (Art. 15)
@@ -450,6 +490,18 @@ def _generate_english_checklist() -> str:
 - [ ] Data processing agreements (Art. 28)
 - [ ] Breach notification procedures (Art. 33, 34)
 - [ ] DPO consulted (Art. 35.2)
+
+### Norwegian Legal Context
+- [ ] Norwegian Personal Data Act (Act of 15 June 2018 No. 38) considered: https://lovdata.no/dokument/NL/lov/2018-06-15-38
+- [ ] Datatilsynet consulted for high risk (personopplysningsloven § 27)
+- [ ] EEA-relevant rules (AI Act) considered
+
+### AI/ML Specific Requirements (if relevant)
+- [ ] AI Act risk class assessed
+- [ ] GDPR Art. 22 (automated decision-making) considered
+- [ ] Training data and prompt logs assessed as personal data
+- [ ] Human oversight established
+- [ ] Model card / technical documentation prepared
 
 ### Data Subject Rights
 - [ ] Information duty fulfilled (Art. 13, 14)

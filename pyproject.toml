@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dpia-mcp-lite"
-version = "1.0.0"
-description = "Lightweight MCP server for DPIA code assessment - no ML dependencies"
+version = "1.1.0"
+description = "Lightweight MCP server for DPIA code assessment with Norwegian legal sources - no ML dependencies"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
 authors = [
     {name = "Qvakk"}
 ]
-keywords = ["mcp", "gdpr", "dpia", "privacy", "compliance", "datatilsynet"]
+keywords = ["mcp", "gdpr", "dpia", "privacy", "compliance", "datatilsynet", "personopplysningsloven", "ai-act", "kunstig-intelligens"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -22,13 +22,8 @@ classifiers = [
 ]
 
 dependencies = [
-    "mcp>=1.23.0",
+    "mcp>=2.0.0",
     "httpx>=0.28.1",
-    "pydantic>=2.10.6",
-    "python-dotenv>=1.0.1",
-    "starlette>=0.46.0",
-    "uvicorn>=0.34.0",
-    "sse-starlette>=2.2.1",
 ]
 
 [project.urls]
