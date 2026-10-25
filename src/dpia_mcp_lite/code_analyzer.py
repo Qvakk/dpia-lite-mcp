@@ -9,6 +9,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .org_profile import ORG_PROFILE
+
+
+class CodebaseNotFoundError(Exception):
+    """A requested codebase path does not exist or is not a directory here.
+
+    Distinct from an empty result on purpose. This scanner reads the filesystem
+    of the process it runs in; when that process is a remote MCP server, a
+    caller's local path does not exist here. Returning an empty analysis made
+    "you gave me a path I cannot see" look identical to "I scanned everything and
+    it is clean" — the failure this exception exists to stop.
+    """
+
+
 # ── Pre-compiled regex patterns ──────────────────────────────────────────
 
 # Compiled patterns for personal data detection
@@ -42,6 +56,9 @@ def _compile_patterns() -> None:
             info["service"],
         ))
 
+    for gap in _GAP_PATTERNS.values():
+        gap["regex"] = re.compile(gap["pattern"], re.IGNORECASE)
+
 
 @dataclass(slots=True)
 class Finding:
@@ -54,6 +71,10 @@ class Finding:
     code_snippet: str
     description: str
     recommendation: str
+    # Set for gap findings so the baseline can mark forbidden patterns.
+    gap_key: str = ""
+    # True when the finding violates an organisation baseline requirement.
+    baseline_violation: bool = False
 
 
 @dataclass(slots=True)
@@ -66,6 +87,10 @@ class AnalysisResult:
     data_flows: list[dict[str, str]] = field(default_factory=list)
     third_party_services: list[str] = field(default_factory=list)
     security_measures: list[str] = field(default_factory=list)
+    # Organisation baseline that was applied, and what it found missing.
+    org_profile_name: str = ""
+    baseline_missing_measures: list[str] = field(default_factory=list)
+    applicable_frameworks: list[str] = field(default_factory=list)
 
 
 # Regex patterns for detecting personal data handling
@@ -265,6 +290,14 @@ _SECURITY_PATTERNS: dict[str, dict[str, str]] = {
         "pattern": r"\b(prompt_?injection|jailbreak|model_?theft|adversarial|model_?encryption|llm_?guard|guardrails)\b",
         "description": "AI security / guardrail mechanism detected",
     },
+    "identity": {
+        "pattern": r"\b(eidas|id_?porten|bankid|minid|vipps|openid|oidc|saml|mfa|2fa|totp|webauthn|fido2|acr_values)\b",
+        "description": "Identity / authentication mechanism detected",
+    },
+    "supply_chain": {
+        "pattern": r"\b(sbom|dependabot|snyk|trivy|syft|grype|dependency_?check|supply_?chain|provenance|slsa)\b",
+        "description": "Supply chain / third-party security mechanism detected",
+    },
 }
 
 # Third-party service patterns
@@ -378,6 +411,156 @@ ALLOWED_FOCUS_AREAS = {
     "ai_data",
 }
 
+# ── Standards mapping ──────────────────────────────────────────────────────
+# Maps each detected category to the recognised controls/standards that apply.
+# Used to render a "Standards Alignment" section so a finding can be tied to
+# NIST Privacy Framework, NIST CSF 2.0, OWASP Privacy Risks, HIPAA and
+# ISO/IEC 27701 — the same references the knowledge base documents.
+_STANDARD_MAPPINGS: dict[str, list[tuple[str, str]]] = {
+    "direct_identifier": [
+        ("NIST Privacy Framework", "CT.DM-P1 — Data Minimisation (limit identified data)"),
+        ("ISO/IEC 27701", "7.2.2 — Identify and document purpose / limit collection"),
+        ("GDPR", "Art. 5(1)(c) — data minimisation"),
+    ],
+    "indirect_identifier": [
+        ("NIST Privacy Framework", "CT.DM-P4 — Reduce identifiability (pseudonymisation)"),
+        ("OWASP Privacy Risks", "P10 — Collection of data not required for the purpose"),
+        ("GDPR", "Art. 5(1)(c), Art. 25 — data minimisation by design"),
+    ],
+    "special_category": [
+        ("GDPR", "Art. 9 — special categories; explicit consent / Art. 9(2) basis"),
+        ("HIPAA", "164.312(e) — encryption where health data is processed"),
+        ("ISO/IEC 27701", "7.2.5 — Special category processing controls"),
+    ],
+    "tracking": [
+        ("ePrivacy / ekomloven", "Consent required for cookies, pixels and fingerprinting"),
+        ("OWASP Privacy Risks", "P4 — Consent on everything; P8 — Session expiration"),
+        ("NIST Privacy Framework", "CM.P1 — Transparency about tracking"),
+    ],
+    "financial": [
+        ("OWASP Privacy Risks", "P1 — Web application vulnerabilities exposing data"),
+        ("ISO/IEC 27701", "8.24 — Use of cryptography"),
+        ("GDPR", "Art. 32 — security of processing"),
+    ],
+    "ai_data": [
+        ("EU AI Act", "Risk classification; high-risk obligations (Chapter 3)"),
+        ("GDPR", "Art. 22 — automated decision-making; Art. 35(3)(a) — DPIA trigger"),
+        ("NIST AI RMF", "MAP / MEASURE — risk identification for AI systems"),
+        ("OWASP Privacy Risks", "P7 — Insufficient data quality"),
+    ],
+    "identity": [
+        ("eIDAS", "Level of assurance; only registered/qualified providers; trust list"),
+        ("eIDAS / tillitstjenesteloven", "Transfer only the attributes the service needs"),
+        ("GDPR", "Art. 5(1)(c) — data minimisation for identity attributes"),
+        ("GDPR", "Art. 32 — security of authentication and sign-in logs"),
+    ],
+}
+
+# Maps detected security measures to standards that credit them
+_SECURITY_STANDARD_MAPPINGS: dict[str, list[str]] = {
+    "Encryption mechanism detected": [
+        "NIST CSF 2.0 PR.DS-1/PR.DS-2 — data at rest and in transit",
+        "HIPAA 164.312(e)(1) — transmission security",
+        "ISO/IEC 27701 8.24 — use of cryptography",
+        "GDPR Art. 32(1)(a) — encryption",
+    ],
+    "Access control mechanism detected": [
+        "NIST CSF 2.0 PR.AA — identity management, authentication, access control",
+        "HIPAA 164.312(a)(1) — access control (unique user identification)",
+        "GDPR Art. 32(1)(b) — confidentiality and integrity",
+    ],
+    "Logging mechanism detected": [
+        "NIST CSF 2.0 DE.CM — continuous monitoring",
+        "HIPAA 164.312(b) — audit controls",
+        "ISO/IEC 27701 8.16 — monitoring activities",
+        "GDPR Art. 32 — ability to ensure ongoing security",
+    ],
+    "Pseudonymisation/anonymisation detected": [
+        "NIST Privacy Framework CT.DM-P4 — reduce identifiability",
+        "ISO/IEC 27701 8.11 — data masking",
+        "GDPR Art. 25, Art. 32(1)(a) — pseudonymisation",
+    ],
+    "Consent mechanism detected": [
+        "NIST Privacy Framework CM.P — transparency and consent",
+        "OWASP Privacy Risks P4 — meaningful consent",
+        "GDPR Art. 6(1)(a), Art. 7 — conditions for consent",
+    ],
+    "AI governance / MLOps mechanism detected": [
+        "NIST AI RMF — Govern / Map / Measure / Manage",
+        "EU AI Act — high-risk AI management system",
+        "ISO/IEC 42001 — AI management system",
+    ],
+    "AI security / guardrail mechanism detected": [
+        "OWASP Top 10 for LLM Applications — prompt injection, insecure output handling",
+        "MITRE ATLAS — adversarial ML techniques",
+        "NIST AI RMF — Manage",
+    ],
+    "Identity / authentication mechanism detected": [
+        "eIDAS — electronic identification; assurance levels; trust services",
+        "NIST CSF 2.0 PR.AA — identity management and authentication",
+        "GDPR Art. 32(1)(b) — confidentiality and integrity",
+    ],
+    "Supply chain / third-party security mechanism detected": [
+        "NIS2 — supply chain security obligations",
+        "NIST CSF 2.0 GV.SC — supply chain risk management",
+        "GDPR Art. 28 — processor obligations",
+    ],
+}
+
+# Gap patterns: their PRESENCE is a warning, not a positive measure
+_GAP_PATTERNS: dict[str, dict[str, Any]] = {
+    "no_retention_policy": {
+        "pattern": r"\b(no_?retention|keep_?forever|never_?delete|no_?ttl)\b",
+        "description": "Explicit absence of retention/deletion policy detected",
+        "standard": "NIST PF CT.DM-P2 / OWASP P6 / GDPR Art. 5(1)(e)",
+        "recommendation": "Define and enforce a retention period and an automatic deletion routine.",
+    },
+    "soft_delete_only": {
+        "pattern": r"\b(is_?deleted\s*=\s*(true|1)|deleted_?at|soft_?delete)\b",
+        "description": "Soft-delete marker found - verify data is actually purged",
+        "standard": "OWASP Privacy Risks P6 — insufficient deletion / GDPR Art. 17",
+        "recommendation": "Add a hard-delete/purge job and document the retention lifecycle.",
+    },
+    "session_without_expiry": {
+        "pattern": r"\b(session_?timeout\s*=\s*0|maxage\s*=\s*none|permanent_?session)\b",
+        "description": "Session configured without expiry",
+        "standard": "OWASP Privacy Risks P8 / NIST CSF PR.AA",
+        "recommendation": "Set a session timeout and use secure, httponly, samesite cookies.",
+    },
+    "logging_pii": {
+        "pattern": r"\b(log(ger)?\.(info|debug|warning|error)\s*\([^)]*\b(email|ssn|personnummer|phone|password|token)\b)",
+        "description": "PII or credentials written to logs",
+        "standard": "OWASP Privacy Risks P2 / HIPAA 164.312(b) audit hygiene",
+        "recommendation": "Redact or hash identifiers before logging; never log credentials or tokens.",
+    },
+    "pii_in_url": {
+        # Matches an inline value ("?email=a@b.c") OR a bare opening quote
+        # ("?email=" + var) so string-concatenated URLs are caught too.
+        "pattern": r"[?&](email|ssn|personnummer|token|password)=(?:[^&\s\"']+|\"|')",
+        "description": "PII passed in URL query string (leaks via logs/referrers)",
+        "standard": "OWASP Privacy Risks P1/P2 / NIST CSF PR.DS",
+        "recommendation": "Move identifiers into the request body or a header, not the URL.",
+    },
+    "nin_in_payload": {
+        "pattern": r"\b(national_?id|personnummer|fodselsnummer|nin)\b\s*[:=]",
+        "description": "National identity number handled directly - consider a sector identifier",
+        "standard": "GDPR Art. 5(1)(c) / personopplysningsloven § 12 / eIDAS attribute minimisation",
+        "recommendation": "Avoid receiving fødselsnummer; use a sector-specific identifier unless strictly necessary.",
+    },
+    "weak_identity_level": {
+        "pattern": r"\b(level\s*=\s*[\"']?low|acr_values\s*=\s*[\"']?[^\"'\s]*low|assurance_?level\s*=\s*[\"']?low)\b",
+        "description": "Low identity assurance level configured for a security-sensitive flow",
+        "standard": "eIDAS levels of assurance (low/substantial/high) / Digdir requirements",
+        "recommendation": "Use substantial or high assurance eID where personal data is protected.",
+    },
+    "no_incident_reporting": {
+        "pattern": r"\b(no_?incident|disable_?alert|silent_?fail|except:\s*pass|except\s+Exception:\s*pass)\b",
+        "description": "Failures swallowed silently - incident detection/reporting may be missing",
+        "standard": "NIS2 incident reporting (24h/72h/1 month) / GDPR Art. 33 (72h)",
+        "recommendation": "Log and surface security-relevant failures; define both NIS2 and GDPR breach routines.",
+    },
+}
+
 # Pre-compile all regex patterns at module load time
 _compile_patterns()
 
@@ -409,17 +592,26 @@ def analyze_codebase(
     if root_path.is_symlink():
         root_path = root_path.resolve()
 
-    # Security: validate path and prevent traversal
-    if not root_path.exists() or not root_path.is_dir():
-        return result
+    # A path that does not exist on THIS process is not an empty codebase, and
+    # returning an empty result made the two indistinguishable: the report said
+    # "0 files scanned" and a reader took that as "no findings". Raised instead,
+    # because when the server runs behind HTTP the caller's local paths are
+    # meaningless here — `analyze_code_snippets` exists for that case.
+    if not root_path.exists():
+        raise CodebaseNotFoundError(
+            f"No such path on the machine running this server: {root_path}\n"
+            "This tool reads the filesystem of the server process, not of the "
+            "caller. When the server is remote, send file contents with "
+            "`analyze_code_snippets` instead of a path."
+        )
 
-    if focus_areas is not None:
-        invalid_areas = [area for area in focus_areas if area not in ALLOWED_FOCUS_AREAS]
-        if invalid_areas:
-            raise ValueError(
-                f"Invalid focus_areas values: {invalid_areas}. "
-                f"Valid options are: {sorted(ALLOWED_FOCUS_AREAS)}"
-            )
+    if not root_path.is_dir():
+        raise CodebaseNotFoundError(
+            f"Not a directory: {root_path}\n"
+            "`codebase_path` must point at a directory to scan, not a file."
+        )
+
+    _validate_focus_areas(focus_areas)
 
     # Determine max depth based on scan_depth
     max_depth = {"quick": 2, "standard": 5, "deep": 10}.get(scan_depth, 5)
@@ -444,65 +636,204 @@ def analyze_codebase(
     third_party_services: set[str] = set()
     security_measures: set[str] = set()
 
-    # Use pre-compiled patterns for speed
     for file_path in files_to_scan:
         if skip_internal_package and file_path.is_relative_to(internal_package_root):
             continue
 
         try:
             content = file_path.read_text(encoding="utf-8", errors="ignore")
-            lines = content.split("\n")
-            relative_path = str(file_path.relative_to(root_path))
-
-            # Scan for personal data patterns (pre-compiled)
-            for name, regex, severity, category, description in _COMPILED_PERSONAL_DATA:
-                if focus_areas and category not in focus_areas:
-                    continue
-                if category == "ai_data" and scan_depth == "quick" and (not focus_areas or "ai_data" not in focus_areas):
-                    continue
-
-                for line_num, line in enumerate(lines, 1):
-                    match = regex.search(line)
-                    if match:
-                        personal_data_types.add(name)
-                        result.findings.append(Finding(
-                            category=category,
-                            severity=severity,
-                            file_path=relative_path,
-                            line_number=line_num,
-                            code_snippet=_get_code_snippet(line, match),
-                            description=description,
-                            recommendation=_get_recommendation(name, language),
-                        ))
-
-            # Scan for security measures (pre-compiled)
-            for regex, description in _COMPILED_SECURITY:
-                if regex.search(content):
-                    security_measures.add(description)
-
-            # Scan for third-party services (pre-compiled)
-            for regex, service in _COMPILED_THIRD_PARTY:
-                if regex.search(content):
-                    third_party_services.add(service)
-                    if "AI" in service or "LLM" in service or "ML" in service:
-                        result.findings.append(Finding(
-                            category="ai_data",
-                            severity="medium",
-                            file_path=relative_path,
-                            line_number=1,
-                            code_snippet=service,
-                            description=f"Third-party AI/ML service detected: {service}",
-                            recommendation=_get_recommendation(service, language),
-                        ))
-
         except (OSError, UnicodeDecodeError):
             continue
 
+        _scan_source(
+            content,
+            str(file_path.relative_to(root_path)),
+            focus_areas=focus_areas,
+            scan_depth=scan_depth,
+            language=language,
+            result=result,
+            personal_data_types=personal_data_types,
+            third_party_services=third_party_services,
+            security_measures=security_measures,
+        )
+
+    _finalise(result, personal_data_types, third_party_services, security_measures)
+    return result
+
+
+def analyze_code_snippets(
+    files: list[dict[str, str]],
+    focus_areas: list[str] | None = None,
+    scan_depth: str = "standard",
+    language: str = "en",
+) -> AnalysisResult:
+    """
+    Analyze source documents supplied inline rather than found on disk.
+
+    This is the entry point that works when the server cannot see the caller's
+    filesystem — a remote HTTP MCP server, or a sandboxed one. The caller reads
+    its own files and sends their contents, so no path has to resolve here.
+
+    Args:
+        files: Documents to scan, each `{"path": "src/app.py", "content": "..."}`.
+        focus_areas: Optional list of areas to focus on.
+        scan_depth: 'quick', 'standard', or 'deep'.
+        language: 'en' or 'no'.
+
+    Returns:
+        AnalysisResult with all findings.
+    """
+    result = AnalysisResult()
+    _validate_focus_areas(focus_areas)
+
+    personal_data_types: set[str] = set()
+    third_party_services: set[str] = set()
+    security_measures: set[str] = set()
+
+    scanned = 0
+    for entry in files or []:
+        content = entry.get("content")
+        if not isinstance(content, str):
+            continue
+        # The caller's label is display-only and never touches the filesystem,
+        # so it cannot be used to escape anywhere.
+        label = entry.get("path") or f"<snippet {scanned + 1}>"
+        scanned += 1
+        _scan_source(
+            content,
+            label,
+            focus_areas=focus_areas,
+            scan_depth=scan_depth,
+            language=language,
+            result=result,
+            personal_data_types=personal_data_types,
+            third_party_services=third_party_services,
+            security_measures=security_measures,
+        )
+
+    result.total_files_scanned = scanned
+    _finalise(result, personal_data_types, third_party_services, security_measures)
+    return result
+
+
+def _validate_focus_areas(focus_areas: list[str] | None) -> None:
+    """Reject unknown focus areas rather than silently scanning everything."""
+    if focus_areas is None:
+        return
+    invalid_areas = [area for area in focus_areas if area not in ALLOWED_FOCUS_AREAS]
+    if invalid_areas:
+        raise ValueError(
+            f"Invalid focus_areas values: {invalid_areas}. "
+            f"Valid options are: {sorted(ALLOWED_FOCUS_AREAS)}"
+        )
+
+
+def _scan_source(
+    content: str,
+    relative_path: str,
+    *,
+    focus_areas: list[str] | None,
+    scan_depth: str,
+    language: str,
+    result: AnalysisResult,
+    personal_data_types: set[str],
+    third_party_services: set[str],
+    security_measures: set[str],
+) -> None:
+    """Scan one document and fold its findings into the accumulators.
+
+    Shared by both entry points so a pasted snippet is analysed by exactly the
+    same rules as a file found on disk — two code paths drifting apart is how a
+    tool starts giving different answers about the same code.
+    """
+    lines = content.split("\n")
+
+    # Scan for personal data patterns (pre-compiled)
+    for name, regex, severity, category, description in _COMPILED_PERSONAL_DATA:
+        if focus_areas and category not in focus_areas:
+            continue
+        if category == "ai_data" and scan_depth == "quick" and (not focus_areas or "ai_data" not in focus_areas):
+            continue
+
+        for line_num, line in enumerate(lines, 1):
+            match = regex.search(line)
+            if match:
+                personal_data_types.add(name)
+                result.findings.append(Finding(
+                    category=category,
+                    severity=severity,
+                    file_path=relative_path,
+                    line_number=line_num,
+                    code_snippet=_get_code_snippet(line, match),
+                    description=description,
+                    recommendation=_get_recommendation(name, language),
+                ))
+
+    # Scan for security measures (pre-compiled)
+    for regex, description in _COMPILED_SECURITY:
+        if regex.search(content):
+            security_measures.add(description)
+
+    # Scan for third-party services (pre-compiled)
+    for regex, service in _COMPILED_THIRD_PARTY:
+        if regex.search(content):
+            third_party_services.add(service)
+            if "AI" in service or "LLM" in service or "ML" in service:
+                result.findings.append(Finding(
+                    category="ai_data",
+                    severity="medium",
+                    file_path=relative_path,
+                    line_number=1,
+                    code_snippet=service,
+                    description=f"Third-party AI/ML service detected: {service}",
+                    recommendation=_get_recommendation(service, language),
+                ))
+
+    # Scan for privacy gaps (their presence is a warning)
+    for gap_name, gap in _GAP_PATTERNS.items():
+        gap_match = gap["regex"].search(content)
+        if gap_match:
+            line_num = content[: gap_match.start()].count("\n") + 1
+            forbidden = ORG_PROFILE.is_forbidden(gap_name)
+            result.findings.append(Finding(
+                category="privacy_gap",
+                severity="high",
+                file_path=relative_path,
+                line_number=line_num,
+                code_snippet=_get_code_snippet(lines[line_num - 1], gap_match)
+                if line_num <= len(lines) else gap_match.group(0),
+                description=gap["description"],
+                recommendation=f"Standard: {gap['standard']}. {gap['recommendation']}",
+                gap_key=gap_name,
+                baseline_violation=forbidden,
+            ))
+
+
+def _finalise(
+    result: AnalysisResult,
+    personal_data_types: set[str],
+    third_party_services: set[str],
+    security_measures: set[str],
+) -> None:
+    """Apply the organisation baseline once every source has been scanned."""
     result.personal_data_types = sorted(personal_data_types)
     result.third_party_services = sorted(third_party_services)
     result.security_measures = sorted(security_measures)
 
-    return result
+    # ── Organisation baseline ──────────────────────────────────────────────
+    # 1. Which frameworks the organisation requires for what was found.
+    categories = {
+        info["category"]
+        for name, info in _PERSONAL_DATA_PATTERNS.items()
+        if name in personal_data_types
+    }
+    if any("Identity" in m for m in result.security_measures):
+        categories.add("identity")
+    result.org_profile_name = ORG_PROFILE.name
+    result.applicable_frameworks = ORG_PROFILE.frameworks_for(categories)
+
+    # 2. Baseline controls the organisation requires but the code lacks.
+    result.baseline_missing_measures = ORG_PROFILE.missing_measures(result.security_measures)
 
 
 def _collect_files(root: Path, max_depth: int) -> list[Path]:
@@ -729,7 +1060,24 @@ def format_analysis_report(result: AnalysisResult, language: str = "en") -> str:
     sections.append("")
     sections.append(f"- **{'Filer skannet' if is_norwegian else 'Files scanned'}:** {result.total_files_scanned}")
     sections.append(f"- **{'Funn totalt' if is_norwegian else 'Total findings'}:** {len(result.findings)}")
-    
+
+    # A clean report and an empty scan look identical at the top, and that
+    # ambiguity is what made a silent failure read as a clean bill of health.
+    # Say so in the report itself, not only in the tool's return value.
+    if result.total_files_scanned == 0:
+        sections.append("")
+        sections.append(
+            "> ⚠️ **Ingen filer ble skannet.** Rapporten sier ingenting om koden — "
+            "den betyr ikke at koden er ren. Sjekk at `codebase_path` finnes på "
+            "maskinen som kjører serveren, eller send filinnhold med "
+            "`analyze_code_snippets`."
+            if is_norwegian else
+            "> ⚠️ **No files were scanned.** This report says nothing about your "
+            "code — it does not mean the code is clean. Check that `codebase_path` "
+            "exists on the machine running the server, or send file contents with "
+            "`analyze_code_snippets`."
+        )
+
     # Count by severity
     critical = sum(1 for f in result.findings if f.severity == "critical")
     high = sum(1 for f in result.findings if f.severity == "high")
@@ -741,7 +1089,46 @@ def format_analysis_report(result: AnalysisResult, language: str = "en") -> str:
     sections.append("- **Medium:** " + str(medium))
     sections.append(f"- **{'Lav' if is_norwegian else 'Low'}:** {low}")
     sections.append("")
-    
+
+    # Organisation baseline - the configured minimum bar
+    if result.org_profile_name:
+        violations = [f for f in result.findings if f.baseline_violation]
+        sections.append("## " + (
+            f"Organisasjonsbaseline: {result.org_profile_name}"
+            if is_norwegian else
+            f"Organisation Baseline: {result.org_profile_name}"
+        ))
+        sections.append("")
+        sections.append(
+            f"- **Forbudte mønstre brutt:** {len(violations)}"
+            if is_norwegian else
+            f"- **Forbidden patterns violated:** {len(violations)}"
+        )
+        if result.baseline_missing_measures:
+            missing = ", ".join(result.baseline_missing_measures)
+            sections.append(
+                f"- **{'Påkrevde tiltak som mangler' if is_norwegian else 'Required measures missing'}:** {missing}"
+            )
+        else:
+            sections.append(
+                "- **Påkrevde tiltak:** alle identifisert"
+                if is_norwegian else
+                "- **Required measures:** all detected"
+            )
+        if result.applicable_frameworks:
+            frameworks = ", ".join(result.applicable_frameworks)
+            sections.append(
+                f"- **{'Gjeldende regelverk' if is_norwegian else 'Applicable frameworks'}:** {frameworks}"
+            )
+        sections.append("")
+        if violations:
+            for v in violations:
+                sections.append(
+                    f"- ⛔ {v.file_path}:{v.line_number} — {v.description} "
+                    f"({v.gap_key})"
+                )
+            sections.append("")
+
     # Personal data types detected
     if result.personal_data_types:
         sections.append("## " + ("Personopplysningstyper" if is_norwegian else "Personal Data Types Detected"))
@@ -782,7 +1169,62 @@ def format_analysis_report(result: AnalysisResult, language: str = "en") -> str:
         for measure in result.security_measures:
             sections.append(f"- ✓ {measure}")
         sections.append("")
-    
+
+    # Privacy gaps (presence = warning)
+    gap_findings = [f for f in result.findings if f.category == "privacy_gap"]
+    if gap_findings:
+        sections.append("## " + ("Personvernhull" if is_norwegian else "Privacy Gaps Detected"))
+        sections.append("")
+        for gf in gap_findings:
+            sections.append(f"- ⚠ {gf.file_path}:{gf.line_number} — {gf.description}")
+        sections.append("")
+
+    # Standards alignment
+    if result.personal_data_types or result.security_measures or gap_findings:
+        sections.append("## " + ("Standardmapping" if is_norwegian else "Standards Alignment"))
+        sections.append("")
+        sections.append(
+            "Funnene under er mappet mot anerkjente standarder (NIST Privacy "
+            "Framework, NIST CSF 2.0, OWASP Privacy Risks, HIPAA, ISO/IEC 27701, "
+            "EU AI Act). Bruk listen som sjekkliste i DPIA kapittel 5."
+            if is_norwegian else
+            "The findings below are mapped to recognised standards (NIST Privacy "
+            "Framework, NIST CSF 2.0, OWASP Privacy Risks, HIPAA, ISO/IEC 27701, "
+            "EU AI Act). Use the list as a checklist in DPIA chapter 5."
+        )
+        sections.append("")
+
+        seen_categories: set[str] = set()
+        for pdt in result.personal_data_types:
+            category = _PERSONAL_DATA_PATTERNS.get(pdt, {}).get("category")
+            if not category or category in seen_categories:
+                continue
+            seen_categories.add(category)
+            mappings = _STANDARD_MAPPINGS.get(category, [])
+            if mappings:
+                sections.append(f"### {category}")
+                sections.append("")
+                for standard, control in mappings:
+                    sections.append(f"- **{standard}:** {control}")
+                sections.append("")
+
+        for measure in result.security_measures:
+            mappings = _SECURITY_STANDARD_MAPPINGS.get(measure, [])
+            if mappings:
+                sections.append(f"### {measure}")
+                sections.append("")
+                for control in mappings:
+                    sections.append(f"- {control}")
+                sections.append("")
+
+        gap_standards = sorted({gf.recommendation for gf in gap_findings})
+        if gap_standards:
+            sections.append("### " + ("Hull som må lukkes" if is_norwegian else "Gaps to close"))
+            sections.append("")
+            for rec in gap_standards:
+                sections.append(f"- {rec}")
+            sections.append("")
+
     # Detailed findings
     if result.findings:
         sections.append("## " + ("Detaljerte funn" if is_norwegian else "Detailed Findings"))

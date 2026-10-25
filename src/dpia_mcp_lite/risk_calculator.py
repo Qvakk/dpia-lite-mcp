@@ -81,7 +81,7 @@ SCALE_MULTIPLIERS = {
 }
 
 # Risk level thresholds
-RISK_THRESHOLDS = {
+RISK_BANDS = {
     "low": (0, 4),
     "moderate": (5, 12),
     "high": (13, 25),
@@ -206,7 +206,7 @@ def _get_risk_level(score: float) -> str:
 
 def _requires_dpia(max_score: float, risks: list[str], data_sensitivity: str) -> bool:
     """Determine if a DPIA is required based on risk and processing characteristics."""
-    if max_score >= 26:
+    if max_score >= 13:
         return True
     if data_sensitivity == "special_categories":
         return True
@@ -412,7 +412,7 @@ def format_risk_report(report: RiskReport, language: str = "en") -> str:
     # Formula explanation
     sections.append("## " + ("Risikoformel" if is_norwegian else "Risk Formula"))
     sections.append("")
-    sections.append("**" + ("Risiko = Sannsynlighet x Alvorlighet x Datakänslighetsfaktor x Skalafaktor" if is_norwegian else "Risk = Likelihood x Severity x Data Sensitivity Factor x Scale Factor") + "**")
+    sections.append("**" + ("Risiko = Sannsynlighet x Alvorlighet x Datasensitivitetsfaktor x Skalafaktor" if is_norwegian else "Risk = Likelihood x Severity x Data Sensitivity Factor x Scale Factor") + "**")
     sections.append("")
     
     # Recommendations

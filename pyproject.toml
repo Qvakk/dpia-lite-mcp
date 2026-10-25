@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=78.1.1"]
+requires = ["setuptools>=84.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "dpia-mcp-lite"
-version = "1.1.0"
+version = "1.2.0"
 description = "Lightweight MCP server for DPIA code assessment with Norwegian legal sources - no ML dependencies"
 readme = "README.md"
 license = "MIT"
@@ -22,8 +22,11 @@ classifiers = [
 ]
 
 dependencies = [
-    "mcp>=2.0.0",
-    "httpx>=0.28.1",
+    # MCP Python SDK 2.x — the high-level MCPServer with @mcp.tool()/
+    # @mcp.resource()/@mcp.prompt() and custom_route (v2-only API).
+    # Upper bound keeps a future 3.x rename from breaking the published
+    # surface silently.
+    "mcp>=2.3.0,<3",
 ]
 
 [project.urls]
@@ -33,10 +36,10 @@ Issues = "https://github.com/Qvakk/dpia-lite-mcp/issues"
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.3.5",
-    "pytest-asyncio>=0.25.2",
-    "ruff>=0.9.2",
-    "mypy>=1.14.1",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "ruff>=0.17.1",
+    "mypy>=2.4.0",
 ]
 
 [tool.setuptools]
@@ -45,6 +48,11 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = false
+
+# Ship org-profile.json as package data so an installed copy still resolves
+# the baseline (the Dockerfile also copies it to /app/org-profile.json).
+[tool.setuptools.package-data]
+dpia_mcp_lite = ["org-profile.json"]
 
 [tool.ruff]
 target-version = "py312"

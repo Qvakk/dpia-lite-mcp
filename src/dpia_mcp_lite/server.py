@@ -4,7 +4,7 @@ DPIA MCP Lite Server - Lightweight DPIA Code Assessment.
 A Model Context Protocol server for Data Protection Impact Assessment
 without ML dependencies. Uses pattern matching and static knowledge.
 
-Built with MCP SDK 2.0+ (MCPServer with @mcp.tool() decorators).
+Built with the MCP Python SDK 2.x (MCPServer with @mcp.tool() decorators).
 """
 
 import logging
@@ -12,12 +12,29 @@ import os
 from typing import Any
 
 from mcp.server import MCPServer
+from mcp.types import ToolAnnotations
+from starlette.responses import JSONResponse
 
-from .code_analyzer import analyze_codebase, format_analysis_report
+from .code_analyzer import (
+    CodebaseNotFoundError,
+    analyze_codebase,
+    format_analysis_report,
+)
+
+# Aliased because the MCP tool below is deliberately named the same as the
+# library function it exposes; the wire name is the API, the import is an
+# implementation detail.
+from .code_analyzer import analyze_code_snippets as _analyze_code_snippets
 from .knowledge_base import search_knowledge_base
+from .org_profile import ORG_PROFILE
 from .risk_calculator import assess_multiple_risks, format_risk_report
 from .templates import generate_compliance_checklist
 from .templates import generate_dpia_template as _generate_dpia_template
+
+# __version__ is the single source of truth for the version this image reports.
+# The health endpoint reads it, so a version bump cannot leave /health claiming
+# an older revision than the one actually serving traffic.
+from . import __version__
 
 # Configure logging (writes to stderr, safe for stdio transport)
 logging.basicConfig(
@@ -31,11 +48,21 @@ logger = logging.getLogger("dpia-mcp-lite")
 # Initialize MCPServer
 mcp = MCPServer("dpia-mcp-lite")
 
+# Every tool here reads. It scans a path or analyses supplied text and returns a
+# report; none of them writes, deletes or has a side effect outside the response.
+# Advertising that lets a client skip its per-call confirmation prompt, which
+# otherwise fires on every invocation and trains the user to click through it.
+# `open_world_hint` is left unset: the tools answer from this process and its
+# bundled knowledge base, not from an open-ended set of external entities.
+# Field names are snake_case for the type checker; the MCP wire format is the
+# camelCase alias (`readOnlyHint`), applied on serialisation.
+READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True)
+
 
 # ── Tools ────────────────────────────────────────────────────────────────
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def analyze_codebase_for_dpia(
     codebase_path: str,
     focus_areas: list[str] | None = None,
@@ -47,8 +74,14 @@ async def analyze_codebase_for_dpia(
     mechanisms, third-party integrations (including AI/LLM services),
     encryption, access controls, and GDPR compliance patterns.
 
+    IMPORTANT: this reads the filesystem of the machine running the SERVER, not
+    of the caller. Against a remote server a client-side path does not exist
+    here, and the call fails with an explicit error rather than returning an
+    empty report. When the server is remote, read the files yourself and call
+    `analyze_code_snippets` instead.
+
     Args:
-        codebase_path: Absolute path to the codebase root directory.
+        codebase_path: Absolute path, on the server, to the codebase root.
         focus_areas: Optional list of areas to focus on. Valid values:
             direct_identifier, indirect_identifier, special_category,
             tracking, financial, ai_data.
@@ -66,12 +99,55 @@ async def analyze_codebase_for_dpia(
     try:
         result = analyze_codebase(codebase_path, focus_areas, scan_depth, language)
         return format_analysis_report(result, language)
+    except CodebaseNotFoundError as e:
+        logger.warning("Codebase path not usable: %s", e)
+        return f"Error: {e!s}"
     except Exception as e:
         logger.error("Error analyzing codebase: %s", e)
         return f"Error: {e!s}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
+async def analyze_code_snippets(
+    files: list[dict[str, str]],
+    focus_areas: list[str] | None = None,
+    scan_depth: str = "standard",
+    language: str = "en",
+) -> str:
+    """Analyze source documents supplied inline, for when the caller's files are
+    not reachable by the server — a remote HTTP MCP server cannot see a client's
+    filesystem. Read the files yourself and pass their contents; the analysis is
+    identical to `analyze_codebase_for_dpia`.
+
+    Prefer this over passing a path whenever the server is remote.
+
+    Args:
+        files: Documents to scan, each an object with a `path` label and its
+            `content`, e.g. [{"path": "src/app.py", "content": "..."}]. The
+            path is only a label in the report; nothing is read from disk.
+        focus_areas: Optional list of areas to focus on. Valid values:
+            direct_identifier, indirect_identifier, special_category,
+            tracking, financial, ai_data.
+        scan_depth: Analysis depth - 'quick' (shallow), 'standard' (default),
+            or 'deep' (thorough).
+        language: Output language - 'no' for Norwegian, 'en' for English.
+    """
+    logger.info(
+        "analyze_code_snippets called files=%d focus_areas=%s scan_depth=%s language=%s",
+        len(files or []),
+        focus_areas,
+        scan_depth,
+        language,
+    )
+    try:
+        result = _analyze_code_snippets(files, focus_areas, scan_depth, language)
+        return format_analysis_report(result, language)
+    except Exception as e:
+        logger.error("Error analyzing snippets: %s", e)
+        return f"Error: {e!s}"
+
+
+@mcp.tool(annotations=READ_ONLY)
 async def assess_processing_risk(
     identified_risks: list[str],
     data_sensitivity: str = "regular",
@@ -106,7 +182,7 @@ async def assess_processing_risk(
         return f"Error: {e!s}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def check_gdpr_compliance(language: str = "en") -> str:
     """Check technical implementations against GDPR Article 35 requirements
     and generate a compliance checklist based on Datatilsynet guidelines.
@@ -123,7 +199,7 @@ async def check_gdpr_compliance(language: str = "en") -> str:
         return f"Error: {e!s}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def generate_dpia_template(
     project_name: str = "[Project Name]",
     language: str = "en",
@@ -148,7 +224,7 @@ async def generate_dpia_template(
         return f"Error: {e!s}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def recommend_safeguards(
     risk_areas: list[str] | None = None,
     data_types: list[str] | None = None,
@@ -208,7 +284,7 @@ async def recommend_safeguards(
         return f"Error: {e!s}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def search_documentation(
     query: str,
     language: str = "en",
@@ -262,7 +338,125 @@ async def search_documentation(
         return f"Error: {e!s}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
+async def get_org_baseline(language: str = "no") -> str:
+    """Return the organisation's DPIA baseline - the minimum bar a project must
+    meet. Shows which legal frameworks and standards the organisation treats as
+    mandatory, which controls must be present, which code patterns are
+    forbidden, when a DPIA is required, and the breach-reporting deadlines the
+    organisation commits to.
+
+    Use this at the START of a DPIA to know what the organisation requires, and
+    after analyze_codebase_for_dpia to check findings against the baseline.
+
+    Args:
+        language: Output language - 'no' for Norwegian, 'en' for English.
+    """
+    logger.info("get_org_baseline called language=%s source=%s", language, ORG_PROFILE.source)
+    try:
+        p = ORG_PROFILE
+        is_no = language == "no"
+
+        sections = [
+            f"# {'Organisasjonsbaseline' if is_no else 'Organisation baseline'}: {p.name}",
+            "",
+            f"**{'Sektor' if is_no else 'Sector'}:** {p.sector}",
+            f"**{'Kilde' if is_no else 'Source'}:** {p.source}",
+            "",
+            p.description,
+            "",
+            "## " + ("Påkrevde regelverk" if is_no else "Mandatory frameworks"),
+            "",
+        ]
+        for fw in p.mandatory_frameworks:
+            sections.append(f"- {fw}")
+
+        sections += [
+            "",
+            "## " + ("Betingede regelverk" if is_no else "Conditional frameworks"),
+            "",
+            "| " + ("Kategori" if is_no else "Category") + " | "
+            + ("Utløser" if is_no else "Triggers") + " |",
+            "|---|---|",
+        ]
+        for category, frameworks in sorted(p.conditional_frameworks.items()):
+            sections.append(f"| {category} | {', '.join(frameworks)} |")
+
+        sections += [
+            "",
+            "## " + ("Påkrevde standarder" if is_no else "Mandatory standards"),
+            "",
+        ]
+        for std in p.mandatory_standards:
+            sections.append(f"- {std}")
+
+        sections += [
+            "",
+            "## " + ("Påkrevde tiltak (grunnmur)" if is_no else "Required controls (baseline)"),
+            "",
+        ]
+        for m in p.baseline_measures:
+            sections.append(f"- {m}")
+
+        sections += [
+            "",
+            "## " + ("DPIA er påkrevd når" if is_no else "DPIA required when"),
+            "",
+        ]
+        for trigger in p.require_dpia_when:
+            sections.append(f"- {trigger}")
+
+        sections += [
+            "",
+            "## " + ("Forbudte kodemønstre" if is_no else "Forbidden code patterns"),
+            "",
+            "```",
+            ", ".join(p.forbidden_patterns),
+            "```",
+            "",
+            "## " + ("Identitetsnivå (eIDAS)" if is_no else "Assurance level (eIDAS)"),
+            "",
+            f"**{'Minimum' if is_no else 'Minimum'}:** {p.default_assurance_level}",
+            "",
+            "## " + ("Varslingsfrister (timer)" if is_no else "Breach reporting deadlines (hours)"),
+            "",
+            "| " + ("Kanal" if is_no else "Channel") + " | " + ("Timer" if is_no else "Hours") + " |",
+            "|---|---|",
+        ]
+        for channel, hours in sorted(p.breach_reporting_hours.items()):
+            sections.append(f"| {channel} | {hours} |")
+
+        sections += [
+            "",
+            "---",
+            "",
+            "**" + ("Slik bruker du baselinen" if is_no else "How to use the baseline") + ":**",
+            "",
+        ]
+        if is_no:
+            sections += [
+                "1. `analyze_codebase_for_dpia` — funn merkes med `baseline_violation`",
+                "   når de bryter et forbudt mønster.",
+                "2. Sjekk manglende påkrevde tiltak i rapportens baseline-seksjon.",
+                "3. Fyll tiltakene inn i DPIA kapittel 5.",
+                "4. Verifiser varslingsrutiner mot fristene over.",
+            ]
+        else:
+            sections += [
+                "1. `analyze_codebase_for_dpia` — findings are flagged with",
+                "   `baseline_violation` when they breach a forbidden pattern.",
+                "2. Check missing required controls in the report's baseline section.",
+                "3. Carry the controls into DPIA chapter 5.",
+                "4. Verify reporting routines against the deadlines above.",
+            ]
+
+        return "\n".join(sections)
+    except Exception as e:
+        logger.error("Error returning org baseline: %s", e)
+        return f"Error: {e!s}"
+
+
+@mcp.tool(annotations=READ_ONLY)
 async def lookup_norwegian_law(
     law: str,
     provision: str = "",
@@ -302,7 +496,7 @@ async def lookup_norwegian_law(
                 "title_en": "Norwegian Personal Data Act (personopplysningsloven)",
             },
             "gdpr": {
-                "kb_id": "art-35",
+                "kb_id": "gdpr",
                 "lovdata_url": "https://lovdata.no/dokument/NL/lov/2018-06-15-38/KAPITTEL_gdpr",
                 "short_url": "https://lovdata.no/lov/2018-06-15-38",
                 "title_no": "Personvernforordningen (GDPR)",
@@ -317,17 +511,101 @@ async def lookup_norwegian_law(
             },
             "e-handelsloven": {
                 "kb_id": "e-handelsloven",
-                "lovdata_url": "https://lovdata.no/dokument/NL/lov/2022-06-17-83",
-                "short_url": "https://lovdata.no/lov/2022-06-17-83",
+                "lovdata_url": "https://lovdata.no/dokument/NL/lov/2003-05-23-35",
+                "short_url": "https://lovdata.no/lov/2003-05-23-35",
                 "title_no": "Lov om elektronisk handel (e-handelsloven)",
                 "title_en": "Norwegian E-Commerce Act (e-handelsloven)",
             },
             "sikkerhetsloven": {
                 "kb_id": "sikkerhetsloven",
-                "lovdata_url": "https://lovdata.no/dokument/NL/lov/2018-06-01-4",
-                "short_url": "https://lovdata.no/lov/2018-06-01-4",
+                "lovdata_url": "https://lovdata.no/dokument/NL/lov/2018-06-01-24",
+                "short_url": "https://lovdata.no/lov/2018-06-01-24",
                 "title_no": "Lov om nasjonal sikkerhet (sikkerhetsloven)",
                 "title_en": "Norwegian National Security Act (sikkerhetsloven)",
+            },
+            "eprivacy": {
+                "kb_id": "eprivacy",
+                "lovdata_url": "https://lovdata.no/dokument/NL/lov/2003-05-23-35",
+                "short_url": "https://www.datatilsynet.no/regelverk-og-verktoy/lover-og-regler/",
+                "title_no": "ePrivacy-direktivet / ekomloven (informasjonskapsler)",
+                "title_en": "ePrivacy Directive / ekomloven (cookies)",
+            },
+            "helsepersonelloven": {
+                "kb_id": "helsepersonelloven",
+                "lovdata_url": "https://lovdata.no/dokument/NL/lov/1999-07-02-64",
+                "short_url": "https://lovdata.no/lov/1999-07-02-64",
+                "title_no": "Lov om helsepersonell (helsepersonelloven)",
+                "title_en": "Health Personnel Act (helsepersonelloven)",
+            },
+            "finanstilsynet": {
+                "kb_id": "finanstilsynet",
+                "lovdata_url": "https://www.finanstilsynet.no",
+                "short_url": "https://www.finanstilsynet.no",
+                "title_no": "Finansielle reguleringer (Finanstilsynet)",
+                "title_en": "Financial sector regulation (Finanstilsynet)",
+            },
+            "eu-data-act": {
+                "kb_id": "eu-data-act",
+                "lovdata_url": "https://eur-lex.europa.eu/eli/reg/2023/2854/oj",
+                "short_url": "https://eur-lex.europa.eu/eli/reg/2023/2854/oj",
+                "title_no": "EUs dataforordninger (Data Act og Data Governance Act)",
+                "title_en": "EU Data Regulations (Data Act and Data Governance Act)",
+            },
+            "eidas": {
+                "kb_id": "eidas",
+                "lovdata_url": "https://lovdata.no/dokument/NL/lov/2018-06-15-44",
+                "short_url": "https://lovdata.no/lov/2018-06-15-44",
+                "title_no": "eIDAS / Lov om elektroniske tillitstjenester",
+                "title_en": "eIDAS / Act on Electronic Trust Services",
+            },
+            "nis2": {
+                "kb_id": "nis2",
+                "lovdata_url": "https://eur-lex.europa.eu/eli/dir/2022/2555/oj",
+                "short_url": "https://eur-lex.europa.eu/eli/dir/2022/2555/oj",
+                "title_no": "NIS2 — nettverks- og informasjonssystemsikkerhet",
+                "title_en": "NIS2 — cybersecurity of network and information systems",
+            },
+            "dsa": {
+                "kb_id": "dsa",
+                "lovdata_url": "https://eur-lex.europa.eu/eli/reg/2022/2065/oj",
+                "short_url": "https://eur-lex.europa.eu/eli/reg/2022/2065/oj",
+                "title_no": "DSA — forordningen om digitale tjenester",
+                "title_en": "DSA — Digital Services Act",
+            },
+            "nist-privacy-framework": {
+                "kb_id": "nist-privacy-framework",
+                "lovdata_url": "https://www.nist.gov/privacy-framework",
+                "short_url": "https://www.nist.gov/privacy-framework",
+                "title_no": "NIST Privacy Framework 1.0",
+                "title_en": "NIST Privacy Framework 1.0",
+            },
+            "nist-csf": {
+                "kb_id": "nist-csf",
+                "lovdata_url": "https://www.nist.gov/cyberframework",
+                "short_url": "https://www.nist.gov/cyberframework",
+                "title_no": "NIST Cybersecurity Framework 2.0",
+                "title_en": "NIST Cybersecurity Framework 2.0",
+            },
+            "hipaa": {
+                "kb_id": "hipaa",
+                "lovdata_url": "https://www.hhs.gov/hipaa/for-professionals/security/index.html",
+                "short_url": "https://www.hhs.gov/hipaa/for-professionals/security/index.html",
+                "title_no": "HIPAA Security Rule (helsedata, USA)",
+                "title_en": "HIPAA Security Rule (health data, US)",
+            },
+            "owasp-privacy": {
+                "kb_id": "owasp-privacy",
+                "lovdata_url": "https://owasp.org/www-project-top-10-privacy-risks/",
+                "short_url": "https://owasp.org/www-project-top-10-privacy-risks/",
+                "title_no": "OWASP Top 10 Privacy Risks",
+                "title_en": "OWASP Top 10 Privacy Risks",
+            },
+            "iso-27701": {
+                "kb_id": "iso-27701",
+                "lovdata_url": "https://www.iso.org/standard/71670.html",
+                "short_url": "https://www.iso.org/standard/71670.html",
+                "title_no": "ISO/IEC 27701 — Personverninformasjonsstyring",
+                "title_en": "ISO/IEC 27701 — Privacy Information Management",
             },
         }
 
@@ -545,29 +823,113 @@ def _get_gdpr_article_links(provision: str, is_no: bool) -> list[str]:
     return links
 
 
-# ── Entry point ───────────────────────────────────────────────────────────
+from starlette.responses import JSONResponse
+
+
+async def health_check(_request) -> JSONResponse:
+    """Standard health check for container-platform probes."""
+    return JSONResponse({"status": "healthy"})
 
 
 def main() -> None:
     """Run the MCP server."""
     transport = os.getenv("TRANSPORT", "stdio").lower()
-    port = int(os.getenv("HTTP_PORT", "3000"))
+    # 8000 is the conventional container port for this server.
+    port = int(os.getenv("HTTP_PORT", "8000"))
     host = os.getenv("HTTP_HOST", "0.0.0.0")
     public_url = os.getenv("PUBLIC_URL", "")
 
     if transport == "http":
-        logger.info("Starting DPIA MCP Lite server (HTTP) on %s:%d", host, port)
-        if public_url:
-            logger.info("Public URL: %s", public_url)
-        if host == "0.0.0.0":
-            logger.warning(
-                "HTTP transport is bound to 0.0.0.0. Ensure this server is protected "
-                "behind APIM, firewall, or private network." 
-            )
-        mcp.run(transport="streamable-http", host=host, port=port)
+        _run_http(host, port, public_url)
     else:
         logger.info("Starting DPIA MCP Lite server (stdio)")
         mcp.run(transport="stdio")
+
+
+def _run_http(host: str, port: int, public_url: str) -> None:
+    """Run with Streamable HTTP transport (production: behind a reverse proxy).
+
+    Mounts the MCP app inside a Starlette host that owns three things:
+
+      1. The `/health`, `/healthz` and `/ready` probe routes the platform calls. The
+         MCP SDK's `custom_route` is NOT used for these: in SDK v2 it is a
+         DECORATOR FACTORY (`custom_route(path, methods) -> decorator`), so
+         calling it as `custom_route(path, handler, methods=[...])` raises
+         `TypeError: got multiple values for argument 'methods'` at start-up
+         and the container never boots. Verified against the installed SDK:
+         `inspect.signature(MCPServer.custom_route)` is
+         `(self, path, methods, name=None, include_in_schema=True)`.
+
+      2. The lifespan. The host app MUST enter `mcp.session_manager.run()`
+         around the mounted app, or every request to the MCP path fails.
+
+      3. DNS-rebinding protection. Behind a reverse proxy the request Host is the
+         container FQDN, so a Host allowlist is required; `allowed_hosts` comes
+         from DPIA_ALLOWED_HOSTS (space-separated).
+    """
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.routing import Mount, Route
+
+    allowed_hosts = [h for h in os.getenv("DPIA_ALLOWED_HOSTS", "").split() if h]
+
+    transport_security = None
+    if allowed_hosts:
+        from mcp.server.transport_security import TransportSecuritySettings
+
+        transport_security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=allowed_hosts,
+            allowed_origins=[],
+        )
+    else:
+        logger.warning(
+            "DPIA_ALLOWED_HOSTS is not set - DNS-rebinding protection is "
+            "disabled. Set it to the container FQDN when deploying behind a reverse proxy."
+        )
+
+    mcp_app = mcp.streamable_http_app(
+        json_response=True,
+        stateless_http=True,
+        transport_security=transport_security,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        """Own the MCP session manager for the mounted streamable_http_app."""
+        async with mcp.session_manager.run():
+            logger.info("MCP session manager started")
+            yield
+        logger.info("MCP session manager stopped")
+
+    async def health(_request) -> JSONResponse:
+        return JSONResponse(
+            {"status": "healthy", "service": "dpia-mcp-lite", "version": __version__}
+        )
+
+    app = Starlette(
+        routes=[
+            Route("/health", health, methods=["GET"]),
+            Route("/healthz", health, methods=["GET"]),
+            Route("/ready", health, methods=["GET"]),
+            Mount("/", app=mcp_app),
+        ],
+        lifespan=lifespan,
+    )
+
+    logger.info("Starting DPIA MCP Lite server (HTTP) on %s:%d", host, port)
+    if public_url:
+        logger.info("Public URL: %s", public_url)
+    if host == "0.0.0.0":
+        logger.warning(
+            "HTTP transport is bound to 0.0.0.0. Ensure this server is protected "
+            "behind an API gateway, firewall, or private network."
+        )
+
+    uvicorn.run(app, host=host, port=port, log_level="info")
 
 
 if __name__ == "__main__":

@@ -22,9 +22,28 @@ def generate_dpia_template(
         Markdown formatted DPIA template
     """
     if language == "no":
-        return _generate_norwegian_template(project_name)
+        template = _generate_norwegian_template(project_name)
     else:
-        return _generate_english_template(project_name)
+        template = _generate_english_template(project_name)
+
+    if include_sections:
+        # Filter template to only keep requested sections (identified by ## Heading)
+        lines = template.splitlines()
+        filtered = []
+        current_section = None
+        
+        for line in lines:
+            if line.startswith("## "):
+                section_title = line[3:].strip().lower()
+                # Check if this section is explicitly requested
+                current_section = any(s.lower() in section_title for s in include_sections)
+            
+            if current_section or not line.startswith("## "):
+                filtered.append(line)
+        
+        return "\n".join(filtered)
+
+    return template
 
 
 def _generate_norwegian_template(project_name: str) -> str:
@@ -114,7 +133,7 @@ GDPR artikkel 35 for å identifisere og minimere personvernrisiko knyttet til
 - [ ] Personopplysningsloven (lov 15.06.2018 nr. 38) vurdert: https://lovdata.no/dokument/NL/lov/2018-06-15-38
 - [ ] EØS-relevante regler (f.eks. AI Act) vurdert
 - [ ] Datatilsynets veiledere og metodikk benyttet
-- [ ] Eventuell konsultasjon med Datatilsynet vurdert (§ 27)
+- [ ] Eventuell konsultasjon med Datatilsynet vurdert (GDPR art. 36)
 
 ---
 
@@ -127,7 +146,7 @@ GDPR artikkel 35 for å identifisere og minimere personvernrisiko knyttet til
 | 1 | [Risiko] | [1-5] | [1-5] | [Score] |
 | 2 | [Risiko] | [1-5] | [1-5] | [Score] |
 
-**Risikoformel:** Sannsynlighet x Alvorlighet x Datakänslighetsfaktor
+**Risikoformel:** Sannsynlighet x Alvorlighet x Datasensitivitetsfaktor
 
 ### 4.2 Risikonivåer
 - 🟢 **1-4:** Lav risiko
@@ -300,7 +319,7 @@ GDPR Article 35 to identify and minimise privacy risks related to {project_name}
 - [ ] Norwegian Personal Data Act (Act of 15 June 2018 No. 38) considered: https://lovdata.no/dokument/NL/lov/2018-06-15-38
 - [ ] EEA-relevant rules (e.g. AI Act) considered
 - [ ] Datatilsynet guidance and methodology used
-- [ ] Prior consultation with Datatilsynet assessed (§ 27)
+- [ ] Prior consultation with Datatilsynet assessed (GDPR Art. 36)
 
 ---
 

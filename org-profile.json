@@ -1,0 +1,62 @@
+{
+  "name": "Example organisation",
+  "sector": "public_administration",
+  "description": "Sample baseline for a Norwegian public-sector body. GDPR and personopplysningsloven are the floor; ePrivacy and eIDAS apply to web services and sign-in, NIS2 to critical systems, and the AI Act to any AI-assisted processing. Replace this file with your own organisation's baseline.",
+
+  "mandatory_frameworks": [
+    "gdpr",
+    "personopplysningsloven",
+    "eprivacy",
+    "eidas",
+    "nis2",
+    "ai-act-norway"
+  ],
+
+  "conditional_frameworks": {
+    "special_category": ["helsepersonelloven"],
+    "financial": ["finanstilsynet"],
+    "ai_data": ["ai-act-norway"],
+    "tracking": ["eprivacy"],
+    "identity": ["eidas"],
+    "public_service": ["sikkerhetsloven"]
+  },
+
+  "mandatory_standards": [
+    "nist-csf",
+    "nist-privacy-framework",
+    "iso-27701",
+    "owasp-privacy"
+  ],
+
+  "require_dpia_when": [
+    "special_category",
+    "ai_data",
+    "large_scale",
+    "systematic_monitoring"
+  ],
+
+  "baseline_measures": [
+    "encryption",
+    "access_control",
+    "logging",
+    "pseudonymisation"
+  ],
+
+  "forbidden_patterns": [
+    "nin_in_payload",
+    "pii_in_url",
+    "logging_pii",
+    "weak_identity_level",
+    "no_incident_reporting"
+  ],
+
+  "default_assurance_level": "high",
+
+  "breach_reporting_hours": {
+    "nis2_early_warning": 24,
+    "nis2_incident_notification": 72,
+    "gdpr_datatilsynet": 72
+  },
+
+  "default_language": "no"
+}

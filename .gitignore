@@ -42,3 +42,9 @@ htmlcov/
 
 # ruff
 .ruff_cache/
+
+# Local organisation baseline override. The tracked org-profile.json is a
+# neutral sample shipped as package data; point DPIA_ORG_PROFILE at a file
+# like this one to use a real baseline without committing it.
+org-profile.local.json
+*.local.json

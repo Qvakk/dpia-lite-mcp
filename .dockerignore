@@ -11,4 +11,7 @@ build
 .pytest_cache
 .mypy_cache
 .ruff_cache
-README.md
+# NOTE: README.md is deliberately NOT ignored. pyproject.toml declares
+# `readme = "README.md"`, so the package build (`uv pip install .`) reads it —
+# ignoring it here made every image build fail with
+# "failed to calculate checksum of ref ...: /README.md: not found".

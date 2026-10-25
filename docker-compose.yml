@@ -1,17 +1,23 @@
 services:
-  dpia-mcp-lite:
+  dpia-mcp:
     build: .
-    container_name: dpia-mcp-lite
     ports:
-      - "8020:3000"
+      - "8000:8000"
     environment:
       - TRANSPORT=http
+      - HTTP_PORT=8000
       - HTTP_HOST=0.0.0.0
-      - HTTP_PORT=3000
+      # Public URL this server is served at (optional, informational)
+      # - PUBLIC_URL=https://example.com/dpia
+      # Optional: point at an alternative baseline instead of the baked-in one
+      # - DPIA_ORG_PROFILE=/app/org-profile.json
+    volumes:
+      # Mount the profile to edit the baseline without rebuilding the image
+      - ./org-profile.json:/app/org-profile.json:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; s=socket.socket(); s.connect(('127.0.0.1', 3000)); s.close()"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 5s
+      start_period: 10s
